@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 import contextlib
+import subprocess
 import tempfile
+import time
 from pathlib import Path
 
 import bpy
@@ -261,8 +263,53 @@ class PARTFIT_OT_assemble(bpy.types.Operator):
         "Export Base and Parts as GLB, run `partfit assemble`, and import result into PartFit_Output"
     )
     bl_options = {"REGISTER", "UNDO"}
+    _running = False
+
+    @classmethod
+    def poll(cls, context):
+        return not cls._running
 
     def execute(self, context):
+        self._job = self._assemble(context)
+        if bpy.app.background:
+            return self._advance(context)
+        self._timer = context.window_manager.event_timer_add(0.25, window=context.window)
+        type(self)._running = True
+        result = self._advance(context)
+        if result == {"RUNNING_MODAL"}:
+            context.window_manager.modal_handler_add(self)
+        return result
+
+    def _advance(self, context):
+        try:
+            next(self._job)
+            return {"RUNNING_MODAL"}
+        except StopIteration as done:
+            self.cancel(context)
+            return done.value
+        except Exception:
+            self.cancel(context)
+            raise
+
+    def modal(self, context, event):
+        if event.type == "ESC":
+            self.cancel(context)
+            context.scene.partfit.last_status = "cancelled"
+            context.scene.partfit.last_summary = "Assembly cancelled"
+            return {"CANCELLED"}
+        if event.type == "TIMER":
+            return self._advance(context)
+        return {"PASS_THROUGH"}
+
+    def cancel(self, context):
+        if getattr(self, "_timer", None) is not None:
+            context.window_manager.event_timer_remove(self._timer)
+            self._timer = None
+        type(self)._running = False
+        self._job.close()
+
+    def _assemble(self, context):
+        scene = context.scene
         props = context.scene.partfit
         prefs = _get_preferences(context)
         configured_py = _resolve_blender_path(prefs.python_executable) if prefs else ""
@@ -287,10 +334,10 @@ class PARTFIT_OT_assemble(bpy.types.Operator):
             work_ctx = tempfile.TemporaryDirectory(prefix="partfit_blender_")
 
         try:
-            with work_ctx as work_raw:
+            with work_ctx as work_raw, tempfile.TemporaryDirectory(prefix="partfit_export_") as exports:
                 work_dir = Path(work_raw)
                 work_dir.mkdir(parents=True, exist_ok=True)
-                parts_dir = work_dir / "parts"
+                parts_dir = Path(exports) / "parts"
                 parts_dir.mkdir(parents=True, exist_ok=True)
 
                 part_names = runner.unique_part_names([obj.name for obj in part_objects])
@@ -300,7 +347,7 @@ class PARTFIT_OT_assemble(bpy.types.Operator):
                     base_glb = _export_objects_glb(
                         context,
                         base_objects,
-                        work_dir / "base.glb",
+                        Path(exports) / "base.glb",
                         export_skins=True,
                     )
                     for safe_name, obj in zip(part_names, part_objects, strict=True):
@@ -321,22 +368,40 @@ class PARTFIT_OT_assemble(bpy.types.Operator):
                     config=_resolve_blender_path(props.config_file),
                 )
                 scene_name = runner.sanitize_name(base_objects[0].name, fallback="scene")
-                summary = runner.run_assemble(
-                    python_exe,
-                    work_dir,
-                    base_glb,
-                    exported_parts,
-                    views_dir,
-                    scene_name=scene_name,
-                    options=opts,
-                    timeout_s=timeout_s,
-                )
+                if bpy.app.background:
+                    summary = runner.run_assemble(
+                        python_exe, work_dir, base_glb, exported_parts, views_dir,
+                        scene_name=scene_name, options=opts, timeout_s=timeout_s,
+                    )
+                else:
+                    with runner.staged_assembly(
+                        python_exe, work_dir, base_glb, exported_parts, views_dir, scene_name, opts
+                    ) as (cmd, report), tempfile.TemporaryFile() as log:
+                        props.last_status = "running"
+                        props.last_summary = "Assembling (Esc to cancel)"
+                        deadline = time.monotonic() + timeout_s
+                        proc = subprocess.Popen(cmd, cwd=work_dir, stdout=log, stderr=subprocess.STDOUT)
+                        try:
+                            while proc.poll() is None:
+                                if time.monotonic() >= deadline:
+                                    raise TimeoutError(f"PartFit exceeded {timeout_s:g} seconds")
+                                yield
+                        finally:
+                            if proc.poll() is None:
+                                proc.kill()
+                                proc.wait()
+                        if proc.returncode:
+                            log.seek(max(0, log.tell() - 2048))
+                            raise RuntimeError(f"Assembly failed: {log.read().decode('utf-8', 'replace')}")
+                        summary = runner.parse_report(report)
+                if context.scene != scene:
+                    raise RuntimeError("Scene changed during assembly; result not imported.")
 
                 _store_summary(props, summary)
 
                 imported: list = []
                 if (
-                    props.output_mode in ("parts", "both")
+                    opts.output_mode in ("parts", "both")
                     and summary.assembly_manifest is not None
                     and summary.assembly_manifest.is_file()
                 ):

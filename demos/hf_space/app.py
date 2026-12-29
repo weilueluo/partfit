@@ -241,10 +241,10 @@ def run_assembly(
     left_img: Any = None,
     back_img: Any = None,
     right_img: Any = None,
-    *,
     up_axis: str = "+Y",
     forward_axis: str = "+Z",
     contact: bool = False,
+    *,
     work_dir: Path | None = None,
 ) -> tuple[str | None, str | None, str, dict[str, Any]]:
     """Run PartFit on uploaded assets."""
@@ -303,11 +303,13 @@ def run_assembly(
     total_s = report.get("total_s")
     timing = f"{total_s:.1f} s" if isinstance(total_s, (int, float)) else "n/a"
 
+    missing = report.get("not_found", [])
     md = (
         f"### Assembly Complete\n\n"
         f"| Metric | Value |\n"
         f"|---|---|\n"
-        f"| Parts assembled | {len(resolved_parts)} |\n"
+        f"| Parts assembled | {len(resolved_parts) - len(missing)} |\n"
+        f"| Parts not detected | {len(missing)} |\n"
         f"{crossings}"
         f"| Runtime | `{timing}` |\n"
     )

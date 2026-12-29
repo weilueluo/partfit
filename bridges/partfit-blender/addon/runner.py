@@ -13,7 +13,9 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -532,6 +534,8 @@ def parse_report(report_path: str | Path) -> AssemblySummary:
     segments = ["completed"]
     if part_count:
         segments.append(f"parts: {part_count}")
+    if data.get("not_found"):
+        segments.append(f"not detected: {', '.join(data['not_found'])}")
     if crossings_before is not None and crossings_after is not None:
         segments.append(f"crossings: {crossings_before} -> {crossings_after}")
     if duration_s is not None:
@@ -624,6 +628,19 @@ def _format_failure(label: str, proc: subprocess.CompletedProcess[str]) -> str:
     return f"{label} failed (exit {proc.returncode}): {tail}"
 
 
+@contextmanager
+def staged_assembly(python_exe, work_dir, base_glb, part_glbs, views_dir, scene_name, options):
+    work = Path(work_dir).resolve()
+    work.mkdir(parents=True, exist_ok=True)
+    out_root = work / "partfit_out"
+    with tempfile.TemporaryDirectory(dir=work, prefix="partfit_inputs_") as inputs:
+        scene = Path(inputs) / sanitize_name(scene_name, fallback="scene")
+        prepare_scene(scene, base_glb, part_glbs, views_dir,
+                      up_axis=options.up_axis, forward_axis=options.forward_axis)
+        cmd = build_assemble_command(python_exe, scene, out_root, options=options)
+        yield cmd, out_root / scene.name / "report.json"
+
+
 def run_assemble(
     python_exe: str | Path,
     work_dir: str | Path,
@@ -639,22 +656,8 @@ def run_assemble(
     """Stage a scene folder, run ``partfit assemble`` in a subprocess, and parse its report."""
     opts = options or AssembleOptions()
     work = Path(work_dir).resolve()
-    safe_scene = sanitize_name(scene_name, fallback="scene")
-    scene_dir = work / safe_scene
-    out_root = work / "partfit_out"
-
-    prepare_scene(
-        scene_dir,
-        base_glb,
-        part_glbs,
-        views_dir,
-        up_axis=opts.up_axis,
-        forward_axis=opts.forward_axis,
-    )
-    cmd = build_assemble_command(python_exe, scene_dir, out_root, options=opts)
-    proc = runner(cmd, cwd=work, timeout_s=timeout_s)
-    if proc.returncode != 0:
-        raise RuntimeError(_format_failure("partfit assemble", proc))
-
-    report_path = out_root / scene_dir.name / "report.json"
-    return parse_report(report_path)
+    with staged_assembly(python_exe, work, base_glb, part_glbs, views_dir, scene_name, opts) as (cmd, report):
+        proc = runner(cmd, cwd=work, timeout_s=timeout_s)
+        if proc.returncode != 0:
+            raise RuntimeError(_format_failure("partfit assemble", proc))
+        return parse_report(report)

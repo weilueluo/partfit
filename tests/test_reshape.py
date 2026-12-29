@@ -14,6 +14,27 @@ from partfit.pipeline.common import OrthoCamera  # noqa: E402
 from partfit.pipeline.reshape import LAYER, MARGIN, Lattice, Part, aim, reshape, stack  # noqa: E402
 
 needs_gpu = pytest.mark.skipif(not torch.cuda.is_available(), reason="the rasteriser needs CUDA")
+
+
+def test_stacking_keeps_rigid_frames_and_drops_stale_soft_tangents(monkeypatch, box):
+    from types import SimpleNamespace
+
+    from partfit.pipeline import reshape as stage
+
+    mesh = box()
+    attrs = {"NORMAL": np.tile([0, 1, 0], (len(mesh.vertices), 1)),
+             "TANGENT": np.tile([1, 0, 0, 1], (len(mesh.vertices), 1))}
+    mesh = replace(mesh, attributes=attrs)
+    parts = {"belt": mesh, "coat": mesh}
+    grounding = SimpleNamespace(part_order=list(parts))
+    monkeypatch.setattr(stage, "_pictures", lambda *_: ([], None))
+    monkeypatch.setattr(stage, "stack", lambda *_, device: ([mesh.vertices, mesh.vertices * 2], {"order": [], "shown_over": {}}))
+    fitted, _ = stage.stack_parts(mesh, parts, {}, grounding, rigid={"belt"}, device="cpu")
+    np.testing.assert_array_equal(fitted["belt"].attributes["NORMAL"], attrs["NORMAL"])
+    np.testing.assert_array_equal(fitted["belt"].attributes["TANGENT"], attrs["TANGENT"])
+    assert "NORMAL" in fitted["coat"].attributes and "TANGENT" not in fitted["coat"].attributes
+
+
 PIXELS = 128
 # One picture, taken along +z: x to the right, y up, the square [-0.5, 0.5] on PIXELS x PIXELS pixels. Depth is z: smaller is nearer.
 CAMERA = OrthoCamera("picture", right=np.array([1.0, 0.0, 0.0]), up=np.array([0.0, 1.0, 0.0]), ray=np.array([0.0, 0.0, 1.0]), center_3d=np.zeros(3),

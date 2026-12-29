@@ -1,6 +1,10 @@
 # Benchmarks
 
-`partfit` on eleven public scenes of AI-generated concept views and Tripo H3.5 PBR parts: characters, creatures, a mech, a vehicle, a spacecraft and furniture, 3 to 6 parts each, all with the same settings.
+Historical measurements on eleven scenes of AI-generated concept views and Tripo H3.5 PBR parts: characters, creatures, a mech, a vehicle, a spacecraft and furniture, 3 to 6 parts each, all with the same settings.
+
+The original assets, fitted cameras and evaluation masks are not distributed here. These numbers are not independently reproducible from this checkout. The masks also guide fitting, so view IoU is not a held-out test of 3D accuracy, penetration, or animation quality. For a reproducible synthetic placement check with known 3D bounds and a final intersection audit, install `.[dev,gpu]` and run `python -m pytest -q tests/test_pipeline.py`. This check substitutes detection and segmentation; it does not reproduce the eleven-scene study.
+
+Related image-guided methods include [Assembler](https://arxiv.org/abs/2506.17074) (anchor-point diffusion) and [VA-Assembly](https://arxiv.org/abs/2611.20788) (training-free rigid part fitting). Neither was evaluated in the tables below.
 
 ## Visual Comparisons
 
