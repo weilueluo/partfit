@@ -19,7 +19,7 @@ https://github.com/user-attachments/assets/30a79c84-8c43-4169-b5e7-4c48ff6e9473
 
 - [2026/12/29] **[v0.4.0](https://github.com/weilueluo/partfit/releases/tag/v0.4.0)** — Choose from seven VLM providers or keep images local.
 - [2026/12/14] Replaced nvdiffrast (non-commercial license) with custom NVIDIA Warp based rasterizer
-- [2026/12/14] **v0.3.0** (formerly RigFit) improved mean fitted-view IoU from **0.56 to 0.75** in the original nvdiffrast comparison. A separate [Warp comparison](docs/benchmarks.md#all-scenes-v02-to-v03) measured **0.77** over eleven scenes and **58 s** over five, excluding Gemini and SAM.
+- [2026/12/14] **v0.3.0** — [Mean fitted-view IoU](docs/benchmarks.md#all-scenes-v02-to-v03) rose from **0.56 to 0.75**.
 
 ---
 
