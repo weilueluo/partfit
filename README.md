@@ -8,7 +8,6 @@
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/weilueluo/partfit/blob/main/demos/colab_partfit.ipynb)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-38BDF8.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg)](pyproject.toml)
-[paper]()
 
 </div>
 
@@ -19,7 +18,7 @@ https://github.com/user-attachments/assets/30a79c84-8c43-4169-b5e7-4c48ff6e9473
 ## News
 
 - [2026/12/14] Replaced nvdiffrast (non-commercial license) with custom NVIDIA Warp based rasterizer (Apache-2.0)
-- [2026/12/14] **v0.3.0** improved quality (**0.56 → 0.75** avg), **2.5× faster** (143s → 58s), removed 6 dependencies, and renamed to **PartFit** (was RigFit)
+- [2026/12/14] **v0.3.0** (formerly RigFit) improved mean fitted-view IoU from **0.56 to 0.75** in the original nvdiffrast comparison. A separate [Warp comparison](docs/benchmarks.md#all-scenes-v02-to-v03) measured **0.77** over eleven scenes and **58 s** over five, excluding Gemini and SAM.
 
 ---
 
@@ -27,7 +26,7 @@ https://github.com/user-attachments/assets/30a79c84-8c43-4169-b5e7-4c48ff6e9473
 
 ![Concept images plus base model and unplaced 3D parts assembled by partfit](docs/img/pipeline_hero.jpg)
 
-Works on characters, creatures, vehicles, and props, no rules, and no manual placement.
+Fits existing meshes to orthographic concept views of characters, creatures, vehicles and props. It does not generate meshes or rig static parts. Check the preview and `report.json` for missed parts and overlaps.
 
 ---
 
@@ -108,7 +107,7 @@ export FAL_KEY="your-key"         # optional, recommended: SAM 3.1 masks instead
 
 ### Run
 
-Prepare a folder with orthographic turnaround views (`front`, `left`, `back`, `right`) and one object per `.glb`. Each is placed once, so two boots are two files:
+Prepare a folder with orthographic turnaround views (`front`, `left`, `back`, `right`) and one object per `.glb`. Each detected object is placed once, so two boots are two files. See [input and rig requirements](docs/quickstart.md#3-prepare-a-scene-directory).
 
 ```text
 my_scene/

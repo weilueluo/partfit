@@ -11,6 +11,7 @@ import pytest
 from PIL import Image
 
 from partfit.codecs.gltf import GltfCodec
+from partfit.core.transforms import animate
 from partfit.core.types import Animation, Material, SkinWeights, Texture, Track
 
 
@@ -34,6 +35,42 @@ def _asset(humanoid):
         "bend", (Track(1, "rotation", [0, 1], [[0, 0, 0, 1], [0.5, 0, 0, np.sqrt(0.75)]]),)
     )
     return replace(humanoid, meshes=(m,), animations=(clip,))
+
+
+def test_animated_joint_under_scaled_armature(humanoid, tmp_path):
+    path = tmp_path / "armature.gltf"
+    codec = GltfCodec()
+    source = _asset(humanoid)
+    codec.write(path, source)
+    doc = json.loads(path.read_text())
+    root = doc["skins"][0]["skeleton"]
+    nodes = doc["scenes"][0]["nodes"]
+    nodes[nodes.index(root)] = len(doc["nodes"])
+    doc["nodes"].append({"name": "Armature", "scale": [0.01] * 3, "children": [root]})
+    doc["animations"][0]["channels"][0]["target"]["node"] = root
+    path.write_text(json.dumps(doc))
+    loaded = codec.read(path)
+    codec.write(tmp_path / "rig.glb", loaded)
+    rig = codec.read(tmp_path / "rig.glb")
+    pose = animate(rig.skeleton, rig.animations[0], 1.0)
+    world = rig.skeleton.globals(pose)
+    assert rig.skeleton.names[:5] == source.skeleton.names
+    np.testing.assert_allclose(world[0, :3, 3], [0, 0, 0.008], atol=1e-7)
+    np.testing.assert_allclose(world[0, 1, 1], 0.005, atol=1e-7)
+
+
+def test_zero_tangents_are_dropped_at_read_time(humanoid, tmp_path):
+    path = tmp_path / "bad.gltf"
+    codec = GltfCodec()
+    codec.write(path, humanoid)
+    doc = json.loads(path.read_text())
+    attrs = doc["meshes"][0]["primitives"][0]["attributes"]
+    attrs["TANGENT"] = attrs["WEIGHTS_0"]
+    path.write_text(json.dumps(doc))
+    with pytest.warns(UserWarning, match="invalid glTF tangents"):
+        loaded = codec.read(path)
+    assert "TANGENT" not in loaded.meshes[0].attributes
+    codec.write(tmp_path / "fixed.glb", loaded)
 
 
 @pytest.mark.parametrize("ext", [".gltf", ".glb"])

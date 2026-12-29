@@ -31,6 +31,7 @@ import torch
 import torch.nn.functional as F
 from scipy.interpolate import BSpline
 
+from partfit.core.transforms import transform_mesh
 from partfit.core.types import Mesh
 from partfit.pipeline import common as C
 from partfit.pipeline.calibrate import see_base
@@ -465,8 +466,16 @@ def reshape(
         last = [t.cpu().numpy().round(4).tolist() for t in losses()]
         new = [moved(i, tensor(p.verts), None if bends[i] is None else [w.to(device) for w in lattices[i].weights(p.verts)], *shape(i)).cpu().numpy() for i, p in enumerate(parts)]
         whole = [[round(float(torch.rad2deg(w[:3].norm())), 2), round(float(w[3:6].norm()), 4), round(float(w[6].exp()), 4)] for w in wholes]
+        linear = []
+        for i, w in enumerate(wholes):
+            matrix = turned(w[:3]) * w[6].exp()
+            if parts[i].affine:
+                fit = fits[i] @ (bends[i] * diag[i]).flatten(0, 2)
+                matrix = matrix @ (torch.eye(3) + 0.5 * (fit + fit.T))
+            linear.append(matrix.tolist())
     names = ("seen", "front", "sunk", "strain")
     return new, {"labels": kinds, "before": dict(zip(names, first)), "after": dict(zip(names, last)), "turned_moved_grown": whole, "trace": trace,
+                 "linear": linear,
                  "seconds": round(time.perf_counter() - began, 2)}
 
 
@@ -491,7 +500,16 @@ def reshape_parts(base: Mesh, base_gpu: C.GpuMesh, posed: dict[str, Mesh], views
     parts = [Part(i, posed[pid].vertices, C.simplify_mesh_proxy(posed[pid], target_faces=8000), affine[pid], deform[pid]) for i, pid in enumerate(grounding.part_order, 1)]
     moved, report = reshape((base_gpu.verts_proxy, base_gpu.faces_proxy), parts, *_pictures(views, grounding), lambda x: warp_sdf(x, hull),
                             float(np.linalg.norm(bv.max(0) - bv.min(0))), device=device)
-    return {pid: replace(posed[pid], vertices=np.ascontiguousarray(v, dtype=np.float64)) for pid, v in zip(grounding.part_order, moved)}, report
+    result = {}
+    for pid, v, linear in zip(grounding.part_order, moved, report["linear"], strict=True):
+        mesh = posed[pid]
+        if not deform[pid]:
+            matrix = np.eye(4)
+            matrix[:3, :3] = linear
+            result[pid] = replace(transform_mesh(mesh, matrix), vertices=v)
+        else:
+            result[pid] = mesh.with_vertices(v, normals=C.compute_vertex_normals_np(v, mesh.faces))
+    return result, report
 
 
 def stack_parts(base: Mesh, posed: dict[str, Mesh], views: dict, grounding, rigid: Collection[str] = (), device: str = "cuda") -> tuple[dict[str, Mesh], dict]:
@@ -503,5 +521,5 @@ def stack_parts(base: Mesh, posed: dict[str, Mesh], views: dict, grounding, rigi
                             float(np.linalg.norm(bv.max(0) - bv.min(0))), device=device)
     name = dict(enumerate(grounding.part_order, 1))
     report = {"order": [name[k] for k in report["order"]], "shown_over": {name[a]: {name[b]: n for b, n in row.items() if n} for a, row in report["shown_over"].items()}}
-    return {k: replace(posed[k], vertices=v, attributes={**posed[k].attributes, "NORMAL": C.compute_vertex_normals_np(v.astype(np.float32), posed[k].faces).astype(np.float64)})
+    return {k: posed[k] if k in rigid else posed[k].with_vertices(v, normals=C.compute_vertex_normals_np(v.astype(np.float32), posed[k].faces))
             for k, v in zip(keys, stacked)}, report

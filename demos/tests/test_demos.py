@@ -156,13 +156,8 @@ def test_hf_space_synthetic_and_mocked_assembly(tmp_path, monkeypatch):
     monkeypatch.setattr(app, "_load_assemble_scene", lambda: fake_assemble_scene)
 
     glb_out, proof_out, md, rep = app.run_assembly(
-        base_file=base_path,
-        part_files=part_paths,
-        front_img=view_paths["front"],
-        left_img=view_paths["left"],
-        back_img=view_paths["back"],
-        right_img=view_paths["right"],
-        contact=True,
+        base_path, part_paths, view_paths["front"], view_paths["left"], view_paths["back"],
+        view_paths["right"], "+Y", "+Z", True,
         work_dir=tmp_path / "run",
     )
     assert glb_out is not None and Path(glb_out).is_file()

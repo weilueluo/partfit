@@ -5,13 +5,16 @@ Assemble unplaced 3D part meshes (from Tripo3D, Hunyuan3D, Meshy, or artist expo
 ## 1. Requirements
 
 - **Python 3.11+**
-- **NVIDIA CUDA GPU** (8+ GB VRAM recommended) 
+- **NVIDIA CUDA GPU** recommended (8+ GB VRAM). `--device cpu` also runs the solver with the `[gpu]` dependencies, but can be much slower.
 - **`GEMINI_API_KEY`** (optional, strongly recommended): Gemini finds the parts in the views, in one call per scene, for about 3 cents. A key of Vercel's AI Gateway (`AI_GATEWAY_API_KEY`) or of OpenRouter (`OPENROUTER_API_KEY`) does as well; if several are set, Google's own is used, then OpenRouter's. Without any, `partfit` warns and finds them by what they look like, on your GPU: free, and no picture leaves your machine, but clearly worse ([comparison](#with-and-without-gemini))
 - **`FAL_KEY`** (optional, recommended) for hosted SAM 3.1 masks, about one cent per part and view. Without it SAM 2.1 runs on your GPU. It is used together with Gemini only
-- A key that is set is used: if its service fails, the run stops and says why
+- Hosted detection sends the concept views and rendered part images to the selected provider. `GOOGLE_API_KEY` alone **does not** enable uploads; it is a fallback when you explicitly name a Gemini model. `FAL_API_KEY` is an alias for `FAL_KEY`. Use `--gemini-model none` to keep image processing local even when keys are set.
+- If the selected service fails, the affected scene fails. A batch continues with the other scenes and returns a nonzero exit code.
 - **Internet on the first run**, to download the DINOv2 weights (about 350 MB) and, unless both keys are set, the SAM 2.1 weights (about 900 MB), cached by Hugging Face Hub afterwards
 
 > **Lightweight CPU install:** `pip install -e .` installs the pure-Python GLB/OBJ codecs and `partfit inspect` without pulling PyTorch or CUDA dependencies.
+
+Model terms are separate from PartFit's license. See [DINOv2](https://github.com/facebookresearch/dinov2), [SAM 2.1](https://github.com/facebookresearch/sam2) and the [SAM 3 license](https://github.com/facebookresearch/sam3/blob/main/LICENSE) for the underlying models. Hosted Gemini and fal usage is subject to their service terms.
 
 ## 2. Install
 
@@ -52,7 +55,8 @@ my_character/
 ```
 
 - **Views:** Provide canonical orthographic turnaround PNGs (`front`, `left`, `back`, `right`). At least `front.png` is required; all 4 views give the highest 3D accuracy.
-- **Parts:** Place one `.glb` per object in `parts_raw/`. Each is placed once: for two boots, give two files. Nothing is mirrored or split.
+- **Parts:** Place one `.glb` per object in `parts_raw/`. Each detected object is placed once: for two boots, give two files. Nothing is mirrored or split.
+- **Rigs:** Use uncompressed triangle meshes with at most one skin palette per file and TRS animation on joints or their armature ancestors. Morph targets, independent animation of unrelated nodes and multiple skin palettes are unsupported. Weighted part joints are matched to base joints by exact name. Parts with unmatched weighted joints export as static with a warning. Static inputs are not automatically skinned. Fitted parts use the base animations, not their own clips.
 
 ## 4. Run via CLI
 
@@ -139,16 +143,18 @@ Without Gemini these go wrong most: of two parts that mirror one another, such a
 
 ### Outputs
 
-Each scene writes to `<out>/<scene_name>/`:
+Each scene writes to `<out>/<scene_name>/`. Choose a different directory from the input scene and distinct scene names in a batch. Cached boxes and masks are checked against the inputs and models before reuse.
+
+A part with fewer than 20 assigned pixels in every solver view is omitted with a warning and listed in `report.json` under `not_found`. If no part qualifies, assembly fails. When reusing a directory, use the current manifest or report, not a directory listing, to identify the files from this run.
 
 | File | Description |
 |---|---|
 | `<scene_name>_assembled.glb` | Final modular GLB with base mesh (original skeleton preserved) + all fitted parts (`--output-mode assembled\|both`) |
-| `base.glb` | Original base mesh copied verbatim with skeleton & animations intact (`--output-mode parts\|both`) |
+| `base.glb` | Copied verbatim unless `--warp model` adjusts proportions, in which case the adjusted base, rig and animations are serialized (`--output-mode parts\|both`) |
 | `parts/<name>.glb` | One fitted GLB per part, with its size and its changed shape baked in |
 | `assembly.json` | glTF 2.0 (`+Y` up, `+Z` forward, right-handed, metres) placement manifest with exact proper `SE(3)` transforms (`position`, `rotation_quat_xyzw`, `scale`, `matrix_4x4`), bounds, and layer order |
 | `stage5_final.png` | The concept views, and under each the assembled result seen the same way |
-| `report.json` | Timings, output paths, every part's settings, and with `--contact` the exact triangle crossings before and after |
+| `report.json` | Timings, paths, part settings, `not_found`, `gemini_model`, `masks_by`, `feature_model`. With `--contact`, `crossings_after` is measured after layer ordering; `stage5.crossings_after` is the intermediate count. |
 | `config.yaml` | The settings of the run, to change and pass back with `--config` |
 
 #### Separated Part Frame (`--part-frame`)

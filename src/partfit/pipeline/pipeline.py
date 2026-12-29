@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import time
+import warnings
 from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
@@ -16,7 +17,9 @@ from partfit.core.types import Mesh
 from partfit.pipeline import common as C
 from partfit.pipeline import export as E
 from partfit.pipeline.calibrate import calibrate_base_to_concepts, square
+from partfit.pipeline.crossings import audit_full_stack_crossings
 from partfit.pipeline.deform import deform_contact_parts
+from partfit.pipeline.features import MODEL as FEATURE_MODEL
 from partfit.pipeline.freedom import affine as affine_setting
 from partfit.pipeline.freedom import deform as deform_setting
 from partfit.pipeline.freedom import per_part
@@ -43,6 +46,19 @@ def preview(path: Path, views: dict, base: Mesh, parts: list[Mesh], ren: C.Rende
     Image.fromarray(np.vstack([np.hstack([v.rgb for v in views.values()]), np.hstack(below)])).save(path)
 
 
+def _detected(grounding):
+    keep = [p for i, p in enumerate(grounding.part_order, 1)
+            if any(np.count_nonzero(labels == i) >= 20 for labels in grounding.label_maps.values())]
+    if not keep:
+        raise ValueError(f"No parts detected in the supplied views: {', '.join(grounding.part_order)}")
+    if keep == grounding.part_order:
+        return grounding
+    index = {name: i for i, name in enumerate(keep, 1)}
+    remap = np.array([0, *(index.get(p, 0) for p in grounding.part_order)], dtype=np.int32)
+    return replace(grounding, parts={p: grounding.parts[p] for p in keep}, part_order=keep,
+                   label_maps={v: remap[m] for v, m in grounding.label_maps.items()})
+
+
 def assemble_scene(scene_dir: str | Path, out_dir: str | Path, *, ren: C.Renderer | None = None, device: str = "cuda",
                    output_mode: str = "assembled", part_frame: str = "local", affine: bool | Mapping[str, bool] = True, deform: float | Mapping[str, float] = 1.0,
                    img_size: int = 512, gemini_model: str | None = None, cache_dir: str | Path | None = None, contact: bool = False, warp: str = "model") -> dict:
@@ -63,6 +79,7 @@ def assemble_scene(scene_dir: str | Path, out_dir: str | Path, *, ren: C.Rendere
     if output_mode not in E.VALID_OUTPUT_MODES or part_frame not in E.VALID_PART_FRAMES:
         raise ValueError(f"Invalid output_mode={output_mode!r} or part_frame={part_frame!r}")
     t_total, pdir, odir = time.perf_counter(), Path(scene_dir), Path(out_dir)
+    E.check_output_paths(pdir, odir)
     odir.mkdir(parents=True, exist_ok=True)
     base_raw, base_asset, parts_raw, concepts, up_v, fwd_v = C.load_pair_scene(pdir)
     affine, deform = per_part(parts_raw, affine_setting, affine), per_part(parts_raw, deform_setting, deform)
@@ -92,14 +109,19 @@ def assemble_scene(scene_dir: str | Path, out_dir: str | Path, *, ren: C.Rendere
                 views, grounding = stretch_pictures(views, grounding, stretch, axes)
             views, aimed = aim_views(base_gpu, views, grounding, ren, device=device)
     t_s2b, t0 = time.perf_counter() - t0, time.perf_counter()
+    if not grounding.by_looks:
+        grounding = _detected(grounding)
     poses, posed_norm = solve_stages3_4(base_norm, parts_raw, part_gpus, views, grounding, up_v, fwd_v, ren, affine, device=device)
     if grounding.by_looks:  # now that the parts have places, what looked like one of them far from it can be told apart, and the parts solved again
         placed = reshape_parts(base_norm, base_gpu, posed_norm, views, grounding, affine, deform, device=device)[0]
         pictures = {vn: v.rgb if changed and warp == "image" else square(concepts[vn]) for vn, v in views.items()}
         labels = label_pictures(views, pictures, base_gpu, [part_gpus[p] for p in grounding.part_order], ren, device, [base_norm, *(placed[p] for p in grounding.part_order)])
         parts = {p: replace(grounding.parts[p], masks={vn: m == i for vn, m in labels.items()}) for i, p in enumerate(grounding.part_order, 1)}
-        grounding = replace(grounding, parts=parts, label_maps=labels)
+        grounding = _detected(replace(grounding, parts=parts, label_maps=labels))
         poses, posed_norm = solve_stages3_4(base_norm, parts_raw, part_gpus, views, grounding, up_v, fwd_v, ren, affine, device=device)
+    missing = sorted(set(parts_raw) - set(poses))
+    if missing:
+        warnings.warn(f"Not detected in any view; omitted from export: {', '.join(missing)}", stacklevel=2)
     t_s34, t0 = time.perf_counter() - t0, time.perf_counter()
     posed_norm, reshaped = reshape_parts(base_norm, base_gpu, posed_norm, views, grounding, affine, deform, device=device)
     t_s4b, t0, stage5 = time.perf_counter() - t0, time.perf_counter(), {}
@@ -107,12 +129,14 @@ def assemble_scene(scene_dir: str | Path, out_dir: str | Path, *, ren: C.Rendere
         def_res = deform_contact_parts(base_norm, posed_norm, layers(stack_parts(base_norm, posed_norm, views, grounding, device=device)[1]), deform, device=device)
         posed_norm, stage5 = def_res.deformed_parts, def_res.report
     posed_norm, stacked = stack_parts(base_norm, posed_norm, views, grounding, rigid=stiff, device=device)
+    if contact:
+        stacked["pairs_after"], stacked["crossings_after"] = audit_full_stack_crossings(base_norm, list(posed_norm.values()))
     t_s5 = time.perf_counter() - t0
     final_parts, glb_path = [norm.denormalize_mesh(posed_norm[k]) for k in sorted(posed_norm)], odir / f"{pdir.name}_assembled.glb"
     preview(odir / "stage5_final.png", views, base_norm, list(posed_norm.values()), ren, device)
     if output_mode in ("assembled", "both"):
         E.export_assembled_glb(base_raw, final_parts, glb_path, skeleton=base_asset.skeleton, animations=base_asset.animations)
-    info = {pid: E.PartExportInfo(kinematic_class="rigid" if pid in stiff else "deformable", deformed=pid not in stiff, rotation_solver=poses[pid].rotation) for pid in parts_raw}
+    info = {pid: E.PartExportInfo(kinematic_class="rigid" if pid in stiff else "deformable", deformed=pid not in stiff, rotation_solver=poses[pid].rotation) for pid in poses}
     sep = (E.export_separated_parts(base_raw, final_parts, odir, scene_name=pdir.name, part_frame=part_frame, skeleton=base_asset.skeleton, animations=base_asset.animations,
                                     base_source_path=None if changed and warp == "model" else pdir / "base.glb", base_asset=base_asset, part_info=info, layer_edges=layers(stacked))
            if output_mode in ("parts", "both") else None)
@@ -120,7 +144,8 @@ def assemble_scene(scene_dir: str | Path, out_dir: str | Path, *, ren: C.Rendere
               "assembly_manifest": str(sep["manifest_path"]) if sep else None, "parts_dir": str(sep["parts_dir"]) if sep else None, "part_files": {k: str(v) for k, v in sep["part_files"].items()} if sep else None,
               "affine": affine, "deform": deform, "warp": warp, "base_stretch": changed, "stage1_s": round(t_s1, 3), "stage2_s": round(t_s2, 3),
               "stage2b_s": round(t_s2b, 3), "stage3_4_s": round(t_s34, 3), "stage4b_s": round(t_s4b, 3), "stage5_s": round(t_s5, 3), "total_s": round(time.perf_counter() - t_total, 3),
-              "stage2b": aimed, "stage4b": reshaped, "stage5": stage5, "stage5b": stacked, "crossings_before": stage5.get("crossings_before", -1), "crossings_after": stage5.get("crossings_after", -1),
+              "gemini_model": grounding.model, "masks_by": grounding.masks_by, "feature_model": FEATURE_MODEL, "not_found": missing,
+              "stage2b": aimed, "stage4b": reshaped, "stage5": stage5, "stage5b": stacked, "crossings_before": stage5.get("crossings_before", -1), "crossings_after": stacked.get("crossings_after", -1),
               "parts": {k: {"scale": p.scale.tolist(), "translation": p.translation.tolist()} for k, p in poses.items()}}
     save_config(odir / "config.yaml", {"warp": warp, "contact": contact, "gemini_model": gemini_model, "output_mode": output_mode, "part_frame": part_frame}, {p: {"affine": affine[p], "deform": deform[p]} for p in affine})
     (odir / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
