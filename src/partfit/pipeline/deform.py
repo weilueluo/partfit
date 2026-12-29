@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import make_dataclass, replace
+from dataclasses import make_dataclass
 
 import numpy as np
 import torch
@@ -159,7 +159,9 @@ def _deform_one(mesh: Mesh, init_bvh: WarpMeshBVH, base_x0: int, base_mesh: Mesh
     if not soft:
         Rm, sm, dtm = _rigid_micro_seat(v0, e0_t, e1_t, base_bvh, inner_bvhs, clr, base_ext)
         vc = (((v_np - uv.mean(0)) @ Rm.T) * sm + uv.mean(0) + dtm).astype(np.float64)
-        v_new = vc if (np.max(np.abs(vc - v_np)) > 1e-6 and _exact_x(vc) < x0) else mesh.vertices.copy()
+        if np.max(np.abs(vc - v_np)) > 1e-6 and _exact_x(vc) < x0:
+            return C.transform_mesh_aniso(mesh, Rm, np.full(3, sm), uv.mean(0), uv.mean(0) + dtm)
+        return mesh
     else:
         obs, disp = [base_bvh, *inner_bvhs], torch.zeros((len(uv), 3), device=device, dtype=torch.float32)
         max_d = float(((0.018 if outer_bvhs else 0.048) * flex) * base_ext)
@@ -203,7 +205,7 @@ def _deform_one(mesh: Mesh, init_bvh: WarpMeshBVH, base_x0: int, base_mesh: Mesh
                 best_x, v_new = xc, vc
                 if alpha == 1.0:
                     break
-    return replace(mesh, vertices=v_new, attributes={**mesh.attributes, "NORMAL": C.compute_vertex_normals_np(v_new.astype(np.float32), mesh.faces).astype(np.float64)})
+    return mesh.with_vertices(v_new, normals=C.compute_vertex_normals_np(v_new.astype(np.float32), mesh.faces))
 
 def deform_contact_parts(base_mesh: Mesh, posed_parts: dict[str, Mesh], layer_edges: list[tuple[str, str]], deform: Mapping[str, float], device: str = "cuda") -> ContactDeformResult:
     bv, p_keys = base_mesh.vertices.astype(np.float32), list(posed_parts.keys())

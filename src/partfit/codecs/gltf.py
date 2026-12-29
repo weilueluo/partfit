@@ -1,6 +1,7 @@
 """Read and write triangle glTF 2.0 scenes with one shared joint palette."""
 
 import json
+import warnings
 
 import numpy as np
 
@@ -80,7 +81,20 @@ def _active(doc, parents):
 
 def _read_skeleton(r, i, parents, world):
     skin = r.doc["skins"][i]
-    joints = skin["joints"]
+    joints = list(skin["joints"])
+    original_count = len(joints)
+    # Append armature pivots after the skin palette. Their local transforms then
+    # apply to animated keys (including spline tangents) exactly as in the source.
+    targets = {ch["target"].get("node") for clip in r.doc.get("animations", []) for ch in clip["channels"]}
+    if targets:
+        known = set(joints)
+        for joint in skin["joints"]:
+            parent = parents[joint]
+            while parent >= 0 and parent not in known:
+                if parent in targets or not np.allclose(_local(r.doc["nodes"][parent]), _IDENTITY):
+                    joints.append(int(parent))
+                    known.add(parent)
+                parent = parents[parent]
     lookup = {j: k for k, j in enumerate(joints)}
     ps, rest = [], []
     for j in joints:
@@ -93,9 +107,14 @@ def _read_skeleton(r, i, parents, world):
     ibm = (
         r.access(skin["inverseBindMatrices"]).reshape(-1, 4, 4).transpose(0, 2, 1)
         if "inverseBindMatrices" in skin
-        else np.repeat(_IDENTITY[None], len(joints), axis=0)
+        else np.repeat(_IDENTITY[None], original_count, axis=0)
     )
-    names = tuple(r.doc["nodes"][j].get("name", f"joint_{j}") for j in joints)
+    if len(joints) > original_count:
+        ibm = np.concatenate([ibm, np.linalg.inv(np.stack([world[j] for j in joints[original_count:]]))])
+    names = [r.doc["nodes"][j].get("name", f"joint_{j}") for j in joints]
+    for k in range(original_count, len(names)):
+        while names[k] in names[:k]:
+            names[k] += f"_{joints[k]}"
     return Skeleton(names, ps, rest, _C @ ibm @ _C.T), lookup
 
 
@@ -105,7 +124,7 @@ def _orient_track(values, path, change):
     return v
 
 
-def _clips(r, lookup, parents, world):
+def _clips(r, lookup):
     clips = []
     for clip in r.doc.get("animations", []):
         tracks = []
@@ -114,14 +133,6 @@ def _clips(r, lookup, parents, world):
             node, path = target["node"], target["path"]
             if node not in lookup or path not in ("translation", "rotation", "scale"):
                 raise ValueError("only joint TRS animation channels are supported")
-            j = parents[node]
-            if j >= 0 and j not in lookup:
-                p = j
-                while p >= 0 and p not in lookup:
-                    p = parents[p]
-                pre = np.linalg.solve(world[p], world[j]) if p >= 0 else world[j]
-                if not np.allclose(pre, _IDENTITY):
-                    raise ValueError("animated joint has a transformed non-joint parent")
             s = clip["samplers"][ch["sampler"]]
             tracks.append(
                 Track(
@@ -183,6 +194,11 @@ def _read_mesh(r, node, world, mats):
             ]
         skin = SkinWeights(np.hstack(joints), np.hstack(weights)) if joints else None
         a = {name: r.access(i) for name, i in attrs.items()}
+        if "TANGENT" in a:
+            t = a["TANGENT"]
+            if t.shape != (len(v), 4) or not np.isfinite(t).all() or np.any(~t[:, :3].any(1)) or np.any(abs(t[:, 3]) != 1):
+                warnings.warn("Dropping invalid glTF tangents; regenerate from normals and UVs", stacklevel=2)
+                del a["TANGENT"]
         faces, ids = map(np.concatenate, zip(*group))
         mesh = Mesh(v, faces, node.get("name", desc.get("name", "mesh")), skin, a, mats, ids)
         meshes.append(transform_mesh(mesh, _C if skin else _C @ world))
@@ -351,7 +367,7 @@ class GltfCodec:
         return Asset(
             meshes,
             sk,
-            _clips(r, lut, parents, world),
+            _clips(r, lut),
             bool(r.doc["asset"].get("extras", {}).get("partfit_export_culling")),
             int(r.doc["asset"].get("extras", {}).get("partfit_base_mesh_count", 1)),
         )

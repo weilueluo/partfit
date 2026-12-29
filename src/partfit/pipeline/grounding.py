@@ -1,11 +1,13 @@
 """Stage 2: which part every pixel of the pictures shows. A VLM boxes the parts; SAM (segment.py) turns the boxes into masks. Or, without a VLM, match.py."""
 from __future__ import annotations
 
+import hashlib
 import itertools
 import json
 import warnings
 from dataclasses import field, make_dataclass
 from pathlib import Path
+from zipfile import BadZipFile
 
 import numpy as np
 from PIL import Image
@@ -15,18 +17,46 @@ from partfit.pipeline import common as C
 from partfit.pipeline import segment as S
 from partfit.pipeline import vlm
 from partfit.pipeline.calibrate import CalibratedConceptView, square
+from partfit.pipeline.features import MODEL as FEATURE_MODEL
 from partfit.pipeline.match import label_pictures, settle
 
-FORMAT = 7  # of what is saved of this stage: what was saved in another is found out anew
+FORMAT = 8
 # boxes: per view [ymin, xmin, ymax, xmax], of 1000, where the VLM gave one; masks: per view, what SAM took from it
 PartGrounding = make_dataclass("PartGrounding", ["name", "description", ("boxes", dict, field(default_factory=dict)), ("masks", dict, field(default_factory=dict))])
 # by_looks: nobody said where the parts are, they were found by what they look like (match.py)
-SceneGrounding = make_dataclass("SceneGrounding", ["parts", "part_order", "label_maps", ("by_looks", bool, False)])
+SceneGrounding = make_dataclass("SceneGrounding", ["parts", "part_order", "label_maps", ("by_looks", bool, False), ("model", str, "none"), ("masks_by", str, "")])
 
-def _rsz(m: np.ndarray, size: int, is_bool: bool = True) -> np.ndarray:
-    arr = m if m.shape == (size, size) else np.asarray(Image.fromarray((m.astype(np.uint8) * 255) if is_bool else m.astype(np.uint8)).resize((size, size), Image.Resampling.NEAREST))
-    return (arr > 127 if arr.dtype != bool else arr) if is_bool else arr.astype(np.int32)
 
+def _fingerprint(vnames, views, concepts, part_order, part_gpus, base_gpu, model):
+    digest = hashlib.sha256(json.dumps([FORMAT, vlm.cache_identity(model), vnames, part_order, _ASK]).encode())
+
+    def add(array):
+        a = np.ascontiguousarray(array)
+        digest.update(str((a.shape, a.dtype)).encode())
+        digest.update(a)
+
+    for name in vnames:
+        add(concepts[name])
+        add(views[name].fg)
+        cam = views[name].cam
+        if cam is not None:
+            add([cam.right, cam.up, cam.ray])
+    for mesh in [base_gpu, *(part_gpus[p] for p in part_order)]:
+        if mesh is not None:
+            for tensor in (mesh.verts_full, mesh.faces_full, mesh.norms_full, mesh.vcol_full):
+                add(tensor.detach().cpu().numpy())
+    return digest.hexdigest()
+
+
+def _cached_json(path):
+    if path and path.is_file():
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+        except (ValueError, OSError):
+            pass
+    return {}
 
 _ASK = """Find every loose part in the pictures of the complete subject. Each is there once; of two that mirror one another, one is on the left and one on the right. The pictures go around the subject: what is on the right of the front picture is on the left of the back picture, and it is the side that the left picture looks at; what is on the left of the front picture is on the right of the back picture, and the right picture looks at it.
 Answer with JSON: {"parts": {"PART_1": {...}, ...}}, for each part
@@ -75,15 +105,20 @@ def ground_parts_in_concepts(views: dict[str, CalibratedConceptView], concepts: 
     part_order, vnames = sorted(part_meshes.keys()), [v for v in C.CARDINAL_VIEWS if v in views]
     sz = views[vnames[0]].rgb.shape[0]
     gp, mp, rp = ((cache_dir / f) if cache_dir else None for f in ("stage2_grounding.json", "stage2_masks.npz", "stage2_vlm_raw.json"))
-    meta = json.loads(gp.read_text(encoding="utf-8")) if gp and gp.exists() else {}
-    cached = meta.get("vlm_model", meta.get("gemini_model"))
-    if (mp and mp.exists() and meta.get("format") == FORMAT and meta["part_order"] == part_order
-            and model in (None, cached) and not (S.provider() and meta["masks_by"] == "SAM 2.1 (local)")):
-        npz = np.load(mp)
-        return SceneGrounding({p: PartGrounding(p, **meta["parts"][p], masks={vn: _rsz(npz[f"union__{p}__{vn}"], sz) for vn in vnames}) for p in part_order}, part_order, {vn: _rsz(npz[f"label__{vn}"], sz, False) for vn in vnames}, cached == "none")
-    raw = json.loads(rp.read_text(encoding="utf-8")) if rp and rp.exists() else {}
-    raw = raw if raw.get("format") == FORMAT and model in (None, raw["model"]) else {}
-    asked = raw.get("model") or model or "none"
+    asked = model or "none"
+    key = _fingerprint(vnames, views, concepts, part_order, part_gpus, base_gpu, asked) if cache_dir else ""
+    segmenter = "fal-sam-3.1" if asked != "none" and S.provider() else S.LOCAL_MODEL
+    mask_key = f"{key}:{segmenter}:{FEATURE_MODEL}:{sz}"
+    meta = _cached_json(gp)
+    if mp and mp.is_file() and meta.get("key") == mask_key:
+        try:
+            with np.load(mp) as npz:
+                if npz["key"].item() == mask_key:
+                    parts = {p: PartGrounding(p, **meta["parts"][p], masks={vn: npz[f"union__{p}__{vn}"] for vn in vnames}) for p in part_order}
+                    labels = {vn: npz[f"label__{vn}"] for vn in vnames}
+                    return SceneGrounding(parts, part_order, labels, asked == "none", asked, meta["masks_by"])
+        except (BadZipFile, EOFError, KeyError, TypeError, ValueError, OSError):
+            pass  # Interrupted writes are cache misses, not assembly failures.
     sees, parts = {vn: square(concepts[vn]) for vn in vnames}, {p: PartGrounding(p, p) for p in part_order}
     if asked == "none":
         if model is None:
@@ -93,8 +128,13 @@ def ground_parts_in_concepts(views: dict[str, CalibratedConceptView], concepts: 
         for i, pid in enumerate(part_order, 1):
             parts[pid].masks = {vn: lmaps[vn] == i for vn in vnames}
     else:
-        if not raw:
-            raw = {"format": FORMAT, "model": asked, **_call_vlm(views, concepts, [part_gpus[p] for p in part_order], ren, asked)}
+        raw = _cached_json(rp)
+        tags = [f"PART_{i}" for i in range(1, len(part_order) + 1)]
+        if raw.get("key") != key or not vlm.valid_parts(raw, tags, vnames):
+            answer = _call_vlm(views, concepts, [part_gpus[p] for p in part_order], ren, asked)
+            if not vlm.valid_parts(answer, tags, vnames):
+                raise RuntimeError(f"{asked} returned invalid part descriptions or boxes for the requested views")
+            raw = {"format": FORMAT, "key": key, "model": asked, "parts": answer["parts"]}
             if rp:
                 rp.parent.mkdir(parents=True, exist_ok=True)
                 rp.write_text(json.dumps(raw, indent=2), encoding="utf-8")
@@ -117,6 +157,6 @@ def ground_parts_in_concepts(views: dict[str, CalibratedConceptView], concepts: 
             lmaps[vn][several] = labels
     if gp and mp:
         gp.parent.mkdir(parents=True, exist_ok=True)
-        gp.write_text(json.dumps({"format": FORMAT, "vlm_model": asked, "masks_by": masks_by, "part_order": part_order, "parts": {p: {"description": g.description, "boxes": g.boxes} for p, g in parts.items()}}, indent=2), encoding="utf-8")
-        np.savez_compressed(mp, **{f"label__{vn}": lmaps[vn].astype(np.uint8) for vn in vnames}, **{f"union__{p}__{vn}": g.masks[vn] for p, g in parts.items() for vn in vnames})
-    return SceneGrounding(parts, part_order, lmaps, asked == "none")
+        np.savez_compressed(mp, key=mask_key, **{f"label__{vn}": lmaps[vn] for vn in vnames}, **{f"union__{p}__{vn}": g.masks[vn] for p, g in parts.items() for vn in vnames})
+        gp.write_text(json.dumps({"format": FORMAT, "key": mask_key, "vlm_model": asked, "masks_by": masks_by, "part_order": part_order, "parts": {p: {"description": g.description, "boxes": g.boxes} for p, g in parts.items()}}, indent=2), encoding="utf-8")
+    return SceneGrounding(parts, part_order, lmaps, asked == "none", asked, masks_by)

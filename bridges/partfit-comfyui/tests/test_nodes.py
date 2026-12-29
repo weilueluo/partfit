@@ -180,6 +180,20 @@ def test_scan_mesh_folder(tmp_path: Path) -> None:
         scanner.scan(str(tmp_path / "missing_dir"))
 
 
+def test_changed_detects_replaced_mesh_and_new_files(tmp_path):
+    pack, _ = _load_comfy_pack()
+    base, hat = tmp_path / "base.glb", tmp_path / "hat.glb"
+    base.write_bytes(b"base")
+    hat.write_bytes(b"blue")
+    before = pack.PartFitAssemble.IS_CHANGED(str(base), str(hat))
+    hat.write_bytes(b"pink")
+    assert before != pack.PartFitAssemble.IS_CHANGED(str(base), str(hat))
+    files = pack.PartFitScanMeshFolder.IS_CHANGED(str(tmp_path))
+    (tmp_path / "cape.glb").touch()
+    assert files != pack.PartFitScanMeshFolder.IS_CHANGED(str(tmp_path))
+
+
+@torch.inference_mode()
 def test_assemble_orchestration_mocked(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -209,6 +223,9 @@ def test_assemble_orchestration_mocked(
         part_frame: str = "local",
         **settings,
     ) -> dict:
+        x = torch.tensor(2.0, requires_grad=True)
+        x.square().backward()
+        assert x.grad.item() == 4.0
         captured["scene_dir"] = Path(scene_dir)
         captured["out_dir"] = Path(out_dir)
         captured["device"] = device

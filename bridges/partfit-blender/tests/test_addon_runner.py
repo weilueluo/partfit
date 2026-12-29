@@ -335,6 +335,8 @@ def test_run_assemble_with_mocked_subprocess(tmp_path):
 
     def _mock_runner(cmd, **_kwargs):
         scene_path = Path(cmd[4])
+        assert sorted(p.name for p in (scene_path / "parts_raw").iterdir()) == ["coat.glb"]
+        assert sorted(p.name for p in (scene_path / "views").iterdir()) == ["front.png"]
         out_root = Path(cmd[cmd.index("--out") + 1])
         scene_out = out_root / scene_path.name
         scene_out.mkdir(parents=True, exist_ok=True)
@@ -354,6 +356,11 @@ def test_run_assemble_with_mocked_subprocess(tmp_path):
         )
         return _fake_completed(list(cmd), returncode=0)
 
+    old = work / "Hero_Rig"
+    (old / "parts_raw").mkdir(parents=True)
+    (old / "parts_raw" / "stale.glb").touch()
+    (old / "views").mkdir()
+    (old / "views" / "left.png").touch()
     res = runner.run_assemble(
         py,
         work,

@@ -5,11 +5,15 @@ Assemble unplaced 3D part meshes (from Tripo3D, Hunyuan3D, Meshy, or artist expo
 ## 1. Requirements
 
 - **Python 3.11+**
-- **NVIDIA CUDA GPU** (8+ GB VRAM recommended) 
+- **NVIDIA CUDA GPU** recommended (8+ GB VRAM). `--device cpu` also runs the solver with the `[gpu]` dependencies, but can be much slower.
 - **`FAL_KEY`** (optional): one key for both vision-language model (VLM) grounding and SAM 3.1 masks. [Other providers](#vision-models-and-providers) can handle the VLM step. Without a fal key, SAM 2.1 runs locally.
 - **Internet on the first run** to download the DINOv2 weights (about 350 MB) and, if using local segmentation, the SAM 2.1 weights (about 900 MB). Hugging Face Hub caches the weights.
+- Hosted detection sends the concept views and rendered part images to the selected provider. `GOOGLE_API_KEY` alone **does not** enable uploads; it is available when you explicitly name a Gemini model. `FAL_API_KEY` is an alias for `FAL_KEY`. Use `--vlm-model none` to keep image processing local even when keys are set.
+- If the selected service fails, the affected scene fails. A batch continues with the other scenes and returns a nonzero exit code.
 
 > **Lightweight CPU install:** `pip install -e .` installs the pure-Python GLB/OBJ codecs and `partfit inspect` without pulling PyTorch or CUDA dependencies.
+
+Model terms are separate from PartFit's license. See [DINOv2](https://github.com/facebookresearch/dinov2), [SAM 2.1](https://github.com/facebookresearch/sam2) and the [SAM 3 license](https://github.com/facebookresearch/sam3/blob/main/LICENSE) for the underlying models. Hosted Gemini and fal usage is subject to their service terms.
 
 ## 2. Install
 
@@ -50,7 +54,8 @@ my_character/
 ```
 
 - **Views:** Provide canonical orthographic turnaround PNGs (`front`, `left`, `back`, `right`). At least `front.png` is required; all 4 views give the highest 3D accuracy.
-- **Parts:** Place one `.glb` per object in `parts_raw/`. Each is placed once: for two boots, give two files. Nothing is mirrored or split.
+- **Parts:** Place one `.glb` per object in `parts_raw/`. Each detected object is placed once: for two boots, give two files. Nothing is mirrored or split.
+- **Rigs:** Use uncompressed triangle meshes with at most one skin palette per file and TRS animation on joints or their armature ancestors. Morph targets, independent animation of unrelated nodes and multiple skin palettes are unsupported. Weighted part joints are matched to base joints by exact name. Parts with unmatched weighted joints export as static with a warning. Static inputs are not automatically skinned. Fitted parts use the base animations, not their own clips.
 
 ## 4. Run via CLI
 
@@ -122,11 +127,11 @@ Use `--vlm-model provider:model` (Python/YAML: `vlm_model`) or set `PARTFIT_VLM_
 | Anthropic | `anthropic:claude-sonnet-4-6` | `ANTHROPIC_API_KEY` |
 | OpenAI-compatible endpoint | `custom:your-model-id` | `PARTFIT_VLM_API_KEY` and `PARTFIT_VLM_BASE_URL` (API base ending in `/v1`, not `/chat/completions`) |
 
-Without a selection, PartFit uses the default model (`google/gemini-3.8-flash`) with the first available key in this order: Google, OpenRouter, Vercel, fal. Bare names retain the default vendor; `vendor/model` selects a router. Direct OpenAI, Anthropic and custom endpoints require explicit selection. With no default key, PartFit matches locally. `none` always disables both hosted steps. Provider failures stop the run rather than sending images to another provider.
+Without a selection, PartFit uses the default model (`google/gemini-3.8-flash`) with the first available key in this order: `GEMINI_API_KEY`, OpenRouter, Vercel, fal. Bare names retain the default vendor; `vendor/model` selects a router. Direct OpenAI, Anthropic and custom endpoints require explicit selection. With no default key, PartFit matches locally. `none` always disables both hosted steps. Provider failures stop the scene rather than sending images to another provider.
 
 Pick a model that can compare multiple images, identify the same part across views, and return JSON with normalized bounding boxes. The direct and chat APIs need structured output support; fal receives the schema in its prompt. All responses are checked before caching.
 
-**Requests and privacy:** Each uncached scene sends all reference views and loose-part renders in one VLM request. With a fal key, each visible part/view box then sends its view, description and box to [SAM 3.1](https://fal.ai/models/fal-ai/sam-3-1/image/api) ($0.01 per request). Three parts visible in four views each mean one VLM call plus 12 SAM calls. Retries can add requests; a full cache hit needs neither. Use a fresh output directory when changing the input images or meshes.
+**Requests and privacy:** Each uncached scene sends all reference views and loose-part renders in one VLM request. With a fal key, each visible part/view box then sends its view, description and box to [SAM 3.1](https://fal.ai/models/fal-ai/sam-3-1/image/api) ($0.01 per request). Three parts visible in four views each mean one VLM call plus 12 SAM calls. Retries can add requests; a full cache hit needs neither.
 
 ### Gemini models
 
@@ -156,16 +161,18 @@ Without Gemini these go wrong most: of two parts that mirror one another, such a
 
 ### Outputs
 
-Each scene writes to `<out>/<scene_name>/`:
+Each scene writes to `<out>/<scene_name>/`. Choose a different directory from the input scene and distinct scene names in a batch. Cached boxes and masks are checked against the inputs and models before reuse.
+
+A part with fewer than 20 assigned pixels in every solver view is omitted with a warning and listed in `report.json` under `not_found`. If no part qualifies, assembly fails. When reusing a directory, use the current manifest or report, not a directory listing, to identify the files from this run.
 
 | File | Description |
 |---|---|
 | `<scene_name>_assembled.glb` | Final modular GLB with base mesh (original skeleton preserved) + all fitted parts (`--output-mode assembled\|both`) |
-| `base.glb` | Original base mesh copied verbatim with skeleton & animations intact (`--output-mode parts\|both`) |
+| `base.glb` | Copied verbatim unless `--warp model` adjusts proportions, in which case the adjusted base, rig and animations are serialized (`--output-mode parts\|both`) |
 | `parts/<name>.glb` | One fitted GLB per part, with its size and its changed shape baked in |
 | `assembly.json` | glTF 2.0 (`+Y` up, `+Z` forward, right-handed, metres) placement manifest with exact proper `SE(3)` transforms (`position`, `rotation_quat_xyzw`, `scale`, `matrix_4x4`), bounds, and layer order |
 | `stage5_final.png` | The concept views, and under each the assembled result seen the same way |
-| `report.json` | Timings, output paths, every part's settings, and with `--contact` the exact triangle crossings before and after |
+| `report.json` | Timings, paths, part settings, `not_found`, resolved `vlm_model` (also `gemini_model` for compatibility), `masks_by`, `feature_model`. With `--contact`, `crossings_after` is measured after layer ordering; `stage5.crossings_after` is the intermediate count. |
 | `config.yaml` | The settings of the run, to change and pass back with `--config` |
 
 #### Separated Part Frame (`--part-frame`)

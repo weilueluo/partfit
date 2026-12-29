@@ -25,7 +25,7 @@ Because `partfit.__init__` lazily imports the GPU pipeline only when `assemble_s
 
 ## The Assembly Pipeline
 
-Every `.glb` in `parts_raw/` is one object and is placed once. Nothing is mirrored, split or added: for two shoulder guards, give two files.
+Every `.glb` in `parts_raw/` is one object. Each detected object is placed once. Nothing is mirrored, split or added: for two shoulder guards, give two files.
 
 ### Drawing (`raster.py`)
 Every stage that fits something draws it and compares the drawing with the views, so the drawing has gradients. Two Warp kernels find which triangle each pixel shows and where outlines run; the rest is PyTorch. An outline is followed over the surface, from triangle to triangle, to where the mesh ends or turns back, so it pulls on the shape just as well when triangles are smaller than pixels. The views are orthographic, so there is no perspective; it runs on the CPU too, slowly.
@@ -41,7 +41,7 @@ Finds out which part every pixel of the views shows.
 - **Pixels several masks claim** go to the one of their parts they look most like: DINOv2 patch features and colour, against renderings of the parts.
 - **Without a VLM** (`--vlm-model none`), SAM 2.1 cuts every view into pieces, prompted by a grid of points only, and each piece goes to the 3D model, a part or the bare base, whose renderings look most like it. Once the parts are posed and reshaped from that, it is done once more: now it also counts which of them the solved scene shows at a place, and the parts are posed again. Two parts that mirror one another look the same to it and can be swapped.
 
-Saved answers and masks in the cache directory are used again, unless another model is asked for.
+Saved answers are keyed by the resolved model, prompt, view names, images, foregrounds, view axes and rendered mesh inputs. Mask reuse also requires matching segmentation and feature models and resolution. After local rematching, or immediately for hosted detections, objects without 20 assigned pixels in any view are excluded from the final solve and reported as `not_found`.
 
 ### Stage 2b — Cameras Aimed at the Base (`reshape.py`)
 Moves each concept view's camera, and brings all of them to one size, to where the bare base covers the pixels the views give the base and none of the background. Where a view shows a part the base cannot be seen, so those pixels do not count. The later stages read the parts' pixels through these cameras.

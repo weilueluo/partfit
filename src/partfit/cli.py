@@ -11,7 +11,7 @@ from pathlib import Path
 from partfit import __version__
 from partfit.codecs import GltfCodec, StaticMeshCodec
 from partfit.config import PART, SCENE, WARPS, load_config
-from partfit.pipeline.export import VALID_OUTPUT_MODES, VALID_PART_FRAMES
+from partfit.pipeline.export import VALID_OUTPUT_MODES, VALID_PART_FRAMES, check_output_paths
 from partfit.pipeline.freedom import DEFORM_MAX, affine, deform
 
 
@@ -32,15 +32,22 @@ def _cmd_assemble(args: argparse.Namespace) -> int:
 
     scene = {name: config.get(name, default) if getattr(args, name) is None else getattr(args, name) for name, (default, _) in SCENE.items()}
 
+    outputs = [args.out / path.name for path in args.scene_dirs]
+    if len({path.resolve() for path in outputs}) != len(outputs):
+        raise ValueError("Multiple scenes would write to the same output directory")
+    for out in outputs:
+        for path in args.scene_dirs:
+            check_output_paths(path, out)
+
     from partfit.pipeline.common import Renderer
     from partfit.pipeline.pipeline import assemble_scene
 
     ren = Renderer(device=args.device)
     results = []
-    for scene_dir in args.scene_dirs:
-        out_dir = args.out / scene_dir.name
-        results.append(
-            assemble_scene(
+    failed = False
+    for scene_dir, out_dir in zip(args.scene_dirs, outputs, strict=True):
+        try:
+            result = assemble_scene(
                 scene_dir,
                 out_dir,
                 ren=ren,
@@ -48,13 +55,18 @@ def _cmd_assemble(args: argparse.Namespace) -> int:
                 **scene,
                 **{name: part_settings(name, scene_dir) for name in PART},
             )
-        )
+            results.append(result)
+        except Exception as exc:
+            if len(outputs) == 1:
+                raise
+            failed = True
+            print(f"{scene_dir}: assembly failed: {exc}", file=sys.stderr)
 
     print("\n==================== PARTFIT SUMMARY ====================")
     for res in results:
         cross = f"cross: {res['crossings_before']:6d} -> {res['crossings_after']:5d} | " if scene["contact"] else ""
         print(f"  {res['pair']:30s} | {cross}mode: {res.get('output_mode', 'assembled'):9s} | time: {res['total_s']:5.1f}s")
-    return 0
+    return int(failed)
 
 
 def _cmd_inspect(args: argparse.Namespace) -> int:

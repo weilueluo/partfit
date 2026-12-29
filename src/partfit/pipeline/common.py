@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import json
+import warnings
 from dataclasses import dataclass, make_dataclass, replace
 from functools import lru_cache
 from pathlib import Path
@@ -17,7 +18,7 @@ from scipy.spatial import cKDTree
 
 from partfit.codecs.gltf import GltfCodec
 from partfit.core.topology import join_meshes
-from partfit.core.types import Asset, Mesh
+from partfit.core.types import Asset, Mesh, SkinWeights
 from partfit.pipeline.raster import Drawing, neighbours
 
 _C = np.array([[1, 0, 0], [0, 0, -1], [0, 1, 0]], dtype=np.float64)
@@ -192,13 +193,28 @@ def picture_on_grey(path: Path) -> np.ndarray:
     """(H, W, 3) the picture; where it is transparent, grey."""
     im = Image.open(path).convert("RGBA")
     return np.asarray(Image.alpha_composite(Image.new("RGBA", im.size, (128, 128, 128, 255)), im).convert("RGB"))
+
+
+def _part_on_base(asset: Asset, base: Asset, name: str) -> Mesh:
+    part = replace(one_mesh(asset, name), name=name)
+    if part.skin is None:
+        return part
+    palette = {n: i for i, n in enumerate(base.skeleton.names)} if base.skeleton else {}
+    remap = np.array([palette.get(n, -1) for n in asset.skeleton.names])
+    joints = remap[part.skin.joints]
+    if np.any((joints < 0) & (part.skin.weights > 0)):
+        warnings.warn(f"{name}: weighted joints missing from base rig; exporting as static", stacklevel=2)
+        return replace(part, skin=None)
+    return replace(part, skin=SkinWeights(joints.clip(min=0), part.skin.weights))
+
+
 def load_pair_scene(pair_dir: str | Path) -> tuple[Mesh, object, dict[str, Mesh], dict[str, np.ndarray], np.ndarray, np.ndarray]:
     pdir, codec = Path(pair_dir), GltfCodec()
     meta = json.loads((pdir / "meta.json").read_text(encoding="utf-8"))
     up, fwd = _C @ np.array(_AX[meta["up_axis"]], dtype=np.float64), _C @ np.array(_AX[meta["forward_axis"]], dtype=np.float64)
     concepts = {vn: picture_on_grey(pdir / "views" / f"{vn}.png") for vn in CARDINAL_VIEWS if (pdir / "views" / f"{vn}.png").exists()}
     base_asset = codec.read(pdir / "base.glb")
-    parts = {p.stem: replace(one_mesh(codec.read(p), p.stem), name=p.stem) for p in sorted((pdir / "parts_raw").glob("*.glb"))}
+    parts = {p.stem: _part_on_base(codec.read(p), base_asset, p.stem) for p in sorted((pdir / "parts_raw").glob("*.glb"))}
     return one_mesh(base_asset, "base"), base_asset, parts, concepts, up, fwd
 def transform_mesh_aniso(mesh: Mesh, rot: np.ndarray, scale: np.ndarray, center_old: np.ndarray, trans: np.ndarray) -> Mesh:
     v_new, attrs = ((mesh.vertices - center_old[None]) * scale[None]) @ rot.T + trans[None], dict(mesh.attributes)

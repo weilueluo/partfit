@@ -40,9 +40,9 @@ def ask(monkeypatch, tmp_path):
     monkeypatch.setattr(G.S, "segment", lambda pictures, regions, device: ([mask] * len(regions), "SAM"))
     views = {"front": SimpleNamespace(rgb=np.zeros((40, 40, 3), np.uint8), fg=np.ones((40, 40), bool), cam=None)}
 
-    def run(model=None):
+    def run(model=None, *, colour=0, name="hat", mesh=None):
         asked.clear()
-        found = G.ground_parts_in_concepts(views, {"front": np.zeros((40, 40, 3), np.uint8)}, {"hat": None}, {"hat": None}, None, None, tmp_path, model)
+        found = G.ground_parts_in_concepts(views, {"front": np.full((40, 40, 3), colour, np.uint8)}, {name: None}, {name: mesh}, None, None, tmp_path, model)
         assert np.array_equal(found.label_maps["front"] == 1, mask)
         return list(asked)
 
@@ -50,6 +50,7 @@ def ask(monkeypatch, tmp_path):
 
 
 def test_auto_selects_a_vlm_only_when_configured(ask, monkeypatch) -> None:
+    monkeypatch.setenv("GOOGLE_API_KEY", "not-a-partfit-opt-in")
     with pytest.warns(UserWarning, match="VLM"):
         assert ask() == ["none"]
     monkeypatch.setenv("GEMINI_API_KEY", "x")
@@ -59,7 +60,7 @@ def test_auto_selects_a_vlm_only_when_configured(ask, monkeypatch) -> None:
 
 def test_what_was_saved_for_another_model_is_not_used(ask, tmp_path) -> None:
     assert ask("gemini-a") == ["gemini-a"]
-    assert ask("gemini-a") == ask() == []
+    assert ask("gemini-a") == []
     assert ask("gemini-b") == ["gemini-b"]
     assert ask("none") == ["none"]
     assert json.loads((tmp_path / "stage2_grounding.json").read_text())["vlm_model"] == "none"
@@ -75,6 +76,44 @@ def test_fal_alone_upgrades_local_cache_and_explicit_model_wins(ask, monkeypatch
     monkeypatch.setenv("PARTFIT_VLM_MODEL", "fal:vendor/model")
     assert ask() == ["fal:vendor/model"]
     assert ask("none") == ["none"]
+
+
+def test_custom_endpoint_is_part_of_cache_identity(ask, monkeypatch):
+    monkeypatch.setenv("PARTFIT_VLM_BASE_URL", "https://one.example/v1")
+    assert ask("custom:vision") == ["custom:vision"]
+    assert ask("custom:vision") == []
+    monkeypatch.setenv("PARTFIT_VLM_BASE_URL", "https://two.example/v1")
+    assert ask("custom:vision") == ["custom:vision"]
+
+
+def test_cache_tracks_inputs_and_recovers_from_interrupted_writes(ask, tmp_path, monkeypatch):
+    assert ask("a") == ["a"]
+    assert ask("a", colour=12) == ["a"]
+    assert ask("a", colour=12, name="boot") == ["a"]
+    (tmp_path / "stage2_masks.npz").write_bytes(b"partial")
+    assert ask("a", colour=12, name="boot") == []  # boxes still usable
+    monkeypatch.setattr(G.S, "provider", lambda: ("fal", "unused"))
+    segment = G.S.segment
+    calls = []
+    monkeypatch.setattr(G.S, "segment", lambda *args: calls.append(args) or segment(*args))
+    assert ask("a", colour=12, name="boot") == []
+    assert len(calls) == 1
+
+
+def test_bad_responses_are_not_cached(ask, tmp_path, monkeypatch):
+    monkeypatch.setattr(G, "_call_vlm", lambda *_: {"parts": {}})
+    with pytest.raises(RuntimeError, match="boxes"):
+        ask("a")
+    assert not (tmp_path / "stage2_vlm_raw.json").exists()
+
+
+def test_changed_mesh_with_same_filename_invalidates_boxes(ask):
+    mesh = SimpleNamespace(verts_full=torch.zeros(3, 3), faces_full=torch.tensor([[0, 1, 2]]),
+                           norms_full=torch.ones(3, 3), vcol_full=torch.ones(3, 3))
+    assert ask("a", mesh=mesh) == ["a"]
+    assert ask("a", mesh=mesh) == []
+    mesh.verts_full[0, 1] = 0.1
+    assert ask("a", mesh=mesh) == ["a"]
 
 
 def test_two_parts_named_the_wrong_way_in_the_back_are_exchanged() -> None:

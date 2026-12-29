@@ -80,6 +80,13 @@ def test_cli_assemble_argument_parsing(tmp_path) -> None:
     assert args_parts.affine == [("sword", False)]
 
 
+def test_cli_protects_inputs_and_distinct_scenes_with_same_name(tmp_path):
+    with pytest.raises(ValueError, match="overlaps"):
+        main(["assemble", str(tmp_path / "scene"), "--out", str(tmp_path), "--output-mode", "parts"])
+    with pytest.raises(ValueError, match="same output"):
+        main(["assemble", str(tmp_path / "one" / "scene"), str(tmp_path / "two" / "scene")])
+
+
 @pytest.mark.parametrize("option", [["--affine", "helmat=0"], ["--deform", "helmat=2"]])
 def test_cli_assemble_rejects_a_name_that_is_no_part_of_any_scene(option, tmp_path) -> None:
     (tmp_path / "scene_a" / "parts_raw").mkdir(parents=True)

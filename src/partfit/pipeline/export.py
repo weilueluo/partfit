@@ -241,6 +241,15 @@ def _unique_safe_filenames(names: Sequence[str]) -> list[str]:
     return out
 
 
+def check_output_paths(scene_dir: Path, out_dir: Path) -> None:
+    scene, out = scene_dir.resolve(), out_dir.resolve()
+    if out == scene or out.is_relative_to(scene / "parts_raw") or out.is_relative_to(scene / "views"):
+        raise ValueError(f"Output directory overlaps scene inputs: {out}")
+    target = out / "base.glb"
+    if target.exists() and (scene / "base.glb").exists() and target.samefile(scene / "base.glb"):
+        raise ValueError(f"Output base aliases the input base: {target}")
+
+
 def export_assembled_glb(
     base_mesh: Mesh,
     part_meshes: Sequence[Mesh],
@@ -254,10 +263,25 @@ def export_assembled_glb(
     bm = base_mesh
     if skeleton is None and bm.skin is not None:
         bm = replace(bm, skin=None)
-    clean_parts = [replace(m, skin=None) if m.skin is not None else m for m in part_meshes]
+    clean_parts = [replace(m, skin=None) if skeleton is None and m.skin is not None else m for m in part_meshes]
     clips = tuple(animations) if skeleton is not None else ()
     GltfCodec().write(out_p, Asset(meshes=(bm, *clean_parts), skeleton=skeleton, animations=clips))
     return out_p
+
+
+def _local_rig(skeleton: Skeleton, rotation: np.ndarray, translation: np.ndarray) -> Skeleton:
+    # A static parent changes the rig's frame without rewriting root animation keys.
+    world = np.eye(4)
+    world[:3, :3], world[:3, 3] = rotation, translation
+    name = "PartFit_Frame"
+    while name in skeleton.names:
+        name += "_"
+    parents = np.where(skeleton.parents < 0, len(skeleton.names), skeleton.parents)
+    return Skeleton(
+        (*skeleton.names, name), np.append(parents, -1),
+        np.concatenate([skeleton.rest_local, np.linalg.inv(world)[None]]),
+        np.concatenate([skeleton.inverse_bind_matrices @ world, world[None]]),
+    )
 
 
 def export_separated_parts(
@@ -324,7 +348,7 @@ def export_separated_parts(
     part_files: dict[str, Path] = {}
 
     for m_raw, fname in zip(part_meshes, filenames, strict=True):
-        m_world = replace(m_raw, skin=None) if m_raw.skin is not None else m_raw
+        m_world = replace(m_raw, skin=None) if eff_skel is None and m_raw.skin is not None else m_raw
         info = info_map.get(m_world.name, PartExportInfo())
 
         m_local, r_sol, t_sol = extract_part_local_mesh_and_pose(m_world, info.rotation_solver)
@@ -332,7 +356,10 @@ def export_separated_parts(
 
         m_export = m_local if part_frame == "local" else m_world
         part_path = parts_dir / fname
-        codec.write(part_path, Asset(meshes=(m_export,)))
+        rig = eff_skel if m_export.skin is not None else None
+        if rig is not None and part_frame == "local":
+            rig = _local_rig(rig, r_sol, t_sol)
+        codec.write(part_path, Asset((m_export,), rig, eff_anims if rig is not None else ()))
         part_files[m_world.name] = part_path
 
         placement = world_pose_gltf if part_frame == "local" else _identity_gltf_pose()
@@ -340,6 +367,7 @@ def export_separated_parts(
             "name": m_world.name,
             "file": f"parts/{fname}",
             "source_part": f"{m_world.name}.glb",
+            "skinned": rig is not None,
             "kinematic_class": info.kinematic_class,
             "deformed": bool(info.deformed),
             "layer_index": int(layer_indices.get(m_world.name, 0)),

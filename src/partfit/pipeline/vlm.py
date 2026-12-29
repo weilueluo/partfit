@@ -40,12 +40,17 @@ def resolve(model: str | None = None) -> str | None:
         return model
     vendor, _, default = DEFAULT_MODEL.partition("/")
     name = model or default
-    if "/" not in name and _key(vendor):
+    if "/" not in name and (os.environ.get("GEMINI_API_KEY") or (model and _key(vendor))):
         return f"{vendor}:{name}"
     for provider in ("openrouter", "vercel", "fal"):
         if _key(provider):
             return f"{provider}:{name if '/' in name else vendor + '/' + name}"
     return model
+
+
+def cache_identity(model: str) -> tuple[str, str]:
+    base = os.environ.get("PARTFIT_VLM_BASE_URL", "") if model.startswith("custom:") else ""
+    return model, base.rstrip("/")
 
 
 def _png(picture: np.ndarray) -> str:
@@ -165,6 +170,29 @@ def _answer_schema(tags: list[str], views: list[str]) -> dict:
     return obj({"parts": obj({tag: part for tag in tags})})
 
 
+def valid_parts(answer: dict, tags: list[str], views: list[str]) -> bool:
+    """Apply the same checks to provider responses and saved boxes."""
+    if not isinstance(answer, dict):
+        return False
+    parts = answer.get("parts")
+    if not isinstance(parts, dict) or set(parts) != set(tags):
+        return False
+    for part in parts.values():
+        if not isinstance(part, dict) or not isinstance(part.get("description"), str):
+            return False
+        boxes = part.get("boxes")
+        if not isinstance(boxes, dict) or set(boxes) != set(views):
+            return False
+        for box in boxes.values():
+            if not isinstance(box, list) or len(box) not in (0, 4):
+                return False
+            if not all(type(c) is int and 0 <= c <= 1000 for c in box):
+                return False
+            if box and (box[2] <= box[0] or box[3] <= box[1]):
+                return False
+    return True
+
+
 def ask(model: str, said: list[str | np.ndarray], tags: list[str], views: list[str]) -> dict:
     provider, sep, name = (resolve(model) or "").partition(":")
     if not sep or "/" in provider:
@@ -182,19 +210,8 @@ def ask(model: str, said: list[str | np.ndarray], tags: list[str], views: list[s
         if text.startswith("```") and text.endswith("```"):
             text = text[3:-3].removeprefix("json").strip()
         result = json.loads(text)
-        # fal's vision endpoint accepts a prompt, not an enforced response schema.
-        for tag in tags:
-            part = result["parts"][tag]
-            if not isinstance(part["description"], str):
-                raise ValueError("expected a part description")
-            for view in views:
-                box = part["boxes"][view]
-                if (
-                    not isinstance(box, list)
-                    or len(box) not in (0, 4)
-                    or not all(type(c) is int for c in box)
-                ):
-                    raise ValueError(f"invalid box for {tag} in {view}")
+        if not valid_parts(result, tags, views):
+            raise ValueError("expected descriptions and normalized boxes for each part and view")
         return {"parts": result["parts"]}
     except (AttributeError, IndexError, KeyError, TypeError, ValueError) as exc:
         raise RuntimeError(f"{model} ({provider}) returned invalid part JSON: {exc}") from exc

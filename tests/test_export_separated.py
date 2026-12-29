@@ -17,7 +17,8 @@ from partfit import (
     export_separated_parts,
     load_separated_assembly,
 )
-from partfit.core.transforms import transform_mesh
+from partfit.core.transforms import animate, evaluate, transform_mesh
+from partfit.core.types import Animation, Track
 from partfit.pipeline.export import (
     GLTF_TO_SOLVER,
     SOLVER_TO_GLTF,
@@ -25,6 +26,25 @@ from partfit.pipeline.export import (
     reconstruct_part_world_mesh,
     solver_se3_to_gltf,
 )
+
+
+@pytest.mark.parametrize("frame", ["local", "world"])
+def test_fitted_part_follows_base_animation(humanoid, tmp_path, frame):
+    base = humanoid.meshes[0]
+    part = replace(base, name="coat", vertices=base.vertices * 1.1)
+    clip = Animation("move", (Track(0, "translation", [0, 1], [[0, 0, 0.8], [1, 0, 0.8]]),))
+    rig = dict(skeleton=humanoid.skeleton, animations=(clip,))
+    info = PartExportInfo(rotation_solver=Rotation.from_euler("z", 0.5).as_matrix())
+    out = export_separated_parts(base, [part], tmp_path, part_frame=frame, part_info={"coat": info}, **rig)
+    combined, manifest = load_separated_assembly(out["manifest_path"])
+    merged = GltfCodec().read(export_assembled_glb(base, [part], tmp_path / "all.glb", **rig))
+    solo = GltfCodec().read(out["part_files"]["coat"])
+    for asset in (combined, merged, solo):
+        pose = animate(asset.skeleton, asset.animations[0], 1.0)
+        mesh = evaluate(asset.meshes[-1], asset.skeleton.palette(pose))
+        if asset is solo:
+            mesh = reconstruct_part_world_mesh(mesh, manifest["parts"][0])
+        np.testing.assert_allclose(mesh.vertices, part.vertices + [1, 0, 0], atol=1e-6)
 
 
 def _se3_from_rot_t(rot: np.ndarray, t: np.ndarray) -> np.ndarray:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import shutil
@@ -286,6 +287,18 @@ class PartFitAssemble:
     OUTPUT_NODE = True
 
     @classmethod
+    def IS_CHANGED(cls, base_mesh_path, parts_dir_or_paths, **kwargs):
+        base = Path(_clean_path_str(base_mesh_path))
+        paths = [base, *parse_part_paths(parts_dir_or_paths, exclude_path=base)]
+        hashes = []
+        for path in paths:
+            if path.suffix.lower() in (".gltf", ".obj"):
+                return float("nan")  # External buffers, textures and materials can change independently.
+            with path.open("rb") as source:
+                hashes.append((str(path), hashlib.file_digest(source, "sha256").hexdigest()))
+        return tuple(hashes)
+
+    @classmethod
     def INPUT_TYPES(cls) -> dict[str, dict[str, Any]]:
         return {
             "required": {
@@ -390,6 +403,10 @@ class PartFitAssemble:
             if out_str
             else _default_output_root() / f"{scene_name}_{uuid4().hex[:8]}"
         )
+        if output_mode in ("parts", "both"):
+            for src in (base_path, *part_paths):
+                if src.resolve() == (out_root / "base.glb").resolve() or src.resolve().parent == (out_root / "parts").resolve():
+                    raise ValueError(f"Choose a separate output folder to avoid overwriting {src}")
         out_root.mkdir(parents=True, exist_ok=True)
 
         staging_root = out_root / f"_partfit_scene_{uuid4().hex[:8]}"
@@ -403,18 +420,21 @@ class PartFitAssemble:
 
         try:
             stage_scene(scene_dir, base_path, part_paths, views)
-            report = assemble_scene(
-                scene_dir=scene_dir,
-                out_dir=out_root,
-                device=device,
-                output_mode=output_mode,
-                part_frame=part_frame,
-                deform=float(deform),
-                affine=bool(affine),
-                contact=bool(contact),
-                warp=warp,
-                vlm_model=gemini_model.strip() or None,
-            )
+            import torch
+
+            with torch.inference_mode(False), torch.enable_grad():
+                report = assemble_scene(
+                    scene_dir=scene_dir,
+                    out_dir=out_root,
+                    device=device,
+                    output_mode=output_mode,
+                    part_frame=part_frame,
+                    deform=float(deform),
+                    affine=bool(affine),
+                    contact=bool(contact),
+                    warp=warp,
+                    vlm_model=gemini_model.strip() or None,
+                )
         finally:
             shutil.rmtree(staging_root, ignore_errors=True)
 
@@ -453,6 +473,10 @@ class PartFitScanMeshFolder:
     RETURN_TYPES = ("STRING", "STRING", "INT")
     RETURN_NAMES = ("base_mesh_path", "part_paths", "part_count")
     FUNCTION = "scan"
+
+    @classmethod
+    def IS_CHANGED(cls, folder_path, base_filename="base.glb"):
+        return cls().scan(folder_path, base_filename)
 
     @classmethod
     def INPUT_TYPES(cls) -> dict[str, dict[str, Any]]:

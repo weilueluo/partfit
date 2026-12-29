@@ -26,7 +26,7 @@ else:
     PartFitAssemble = _nodes.PartFitAssemble
     PartFitScanMeshFolder = _nodes.PartFitScanMeshFolder
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 __all__ = [
     "NODE_CLASS_MAPPINGS",
