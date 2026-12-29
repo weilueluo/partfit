@@ -2,7 +2,7 @@
 
     warp: model            # where the pictures show the base with other proportions: change the model, the image, or none
     contact: false
-    gemini_model: null     # gemini-3.8-flash if there is a key for it; another model's name; or none
+    vlm_model: null        # automatic, provider:model, or none
     output_mode: assembled
     part_frame: local
     parts:
@@ -44,7 +44,7 @@ def _name_or_null(value: object) -> str | None:
 
 
 # every setting: its default, and what checks a value
-SCENE = {"warp": ("model", _one_of(*WARPS)), "contact": (False, _one_of(False, True)), "gemini_model": (None, _name_or_null), "output_mode": ("assembled", _one_of(*VALID_OUTPUT_MODES)), "part_frame": ("local", _one_of(*VALID_PART_FRAMES))}
+SCENE = {"warp": ("model", _one_of(*WARPS)), "contact": (False, _one_of(False, True)), "vlm_model": (None, _name_or_null), "output_mode": ("assembled", _one_of(*VALID_OUTPUT_MODES)), "part_frame": ("local", _one_of(*VALID_PART_FRAMES))}
 PART = {"affine": (True, affine), "deform": (1.0, deform)}
 
 
@@ -71,6 +71,10 @@ def load_config(path: str | Path) -> dict:
     if not isinstance(given, Mapping):
         raise ValueError(f"{path}: expected settings by name")
     given = dict(given)
+    if "gemini_model" in given:
+        if "vlm_model" in given:
+            raise ValueError(f"{path}: specify only vlm_model, not both vlm_model and gemini_model")
+        given["vlm_model"] = given.pop("gemini_model")
     parts = given.pop("parts", None) or {}
     if not isinstance(parts, Mapping):
         raise ValueError(f"{path}: parts: expected parts by name")

@@ -221,11 +221,12 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     p_asm.add_argument(
+        "--vlm-model",
         "--gemini-model",
         metavar="MODEL",
         help=(
-            "Which Gemini model finds the parts in the pictures (default: gemini-3.8-flash if there is a key for it, else 'none'). "
-            "'none' finds them by what they look like, on this machine: free and private, but clearly worse. docs/quickstart.md ranks the models."
+            "Vision model for finding parts: provider:model, e.g. fal:vendor/model. "
+            "Defaults to PARTFIT_VLM_MODEL, then automatic selection. Use 'none' to stay local."
         ),
     )
     p_asm.add_argument(

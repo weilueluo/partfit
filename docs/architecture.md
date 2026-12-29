@@ -33,13 +33,13 @@ Every stage that fits something draws it and compares the drawing with the views
 ### Stage 1 — Camera Calibration (`calibrate.py`)
 Fits an orthographic camera per concept view to the bare base mesh: in each of 28 sizes, from a tenth of a picture's height up, the base starts where it explains the picture best of all places (tried by Fourier transform) and is fitted by gradient descent on silhouettes, colours and edges. The size is taken with which the bare base looks most like the pictures (DINOv2). The base may be a small share of the subject, and stand elsewhere in each picture.
 
-### Stage 2 — Parts in the Views (`grounding.py`, `segment.py`, `match.py`)
+### Stage 2 — Parts in the Views (`grounding.py`, `vlm.py`, `segment.py`, `match.py`)
 Finds out which part every pixel of the views shows.
 
-- **Where a part is:** Gemini (`--gemini-model`) is asked once per scene, with the concept views and a picture of each loose part. All it answers is a box per part and view and a few words on what the part looks like there. It is not told the parts' names, and not asked which part lies over which.
+- **Where a part is:** The VLM (`--vlm-model provider:model`) is asked once per scene, with the concept views and a picture of each loose part. It returns a box per part and view and a few words on what the part looks like there. It is not told the parts' names, and not asked which part lies over which.
 - **Its pixels:** SAM turns each box into a mask. If the key of a hosted provider is in the environment (`FAL_KEY` or `FAL_API_KEY`), SAM 3.1 is asked with the box and the words; otherwise SAM 2.1 on this machine is asked with the box, its weights downloaded once. A key that is set is meant: if the provider fails, so does the run.
 - **Pixels several masks claim** go to the one of their parts they look most like: DINOv2 patch features and colour, against renderings of the parts.
-- **Without Gemini** (no key for it, or `--gemini-model none`), SAM 2.1 cuts every view into pieces, prompted by a grid of points only, and each piece goes to the 3D model, a part or the bare base, whose renderings look most like it. Once the parts are posed and reshaped from that, it is done once more: now it also counts which of them the solved scene shows at a place, and the parts are posed again. Two parts that mirror one another look the same to it and can be swapped.
+- **Without a VLM** (`--vlm-model none`), SAM 2.1 cuts every view into pieces, prompted by a grid of points only, and each piece goes to the 3D model, a part or the bare base, whose renderings look most like it. Once the parts are posed and reshaped from that, it is done once more: now it also counts which of them the solved scene shows at a place, and the parts are posed again. Two parts that mirror one another look the same to it and can be swapped.
 
 Saved answers and masks in the cache directory are used again, unless another model is asked for.
 

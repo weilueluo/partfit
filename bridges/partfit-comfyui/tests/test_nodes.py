@@ -262,7 +262,7 @@ def test_assemble_orchestration_mocked(
     assert captured["staged_views"] == ["back.png", "front.png", "left.png", "right.png"]
     assert captured["staged_parts"] == ["cape.glb", "helmet.glb"]
     assert captured["device"] == "cuda"
-    assert captured["settings"] == {"deform": 2.0, "affine": False, "contact": True, "warp": "none", "gemini_model": "none"}
+    assert captured["settings"] == {"deform": 2.0, "affine": False, "contact": True, "warp": "none", "vlm_model": "none"}
     assert abs(captured["front_mean"] - 0.2) < 0.01
     assert not captured["scene_dir"].exists()
 
@@ -316,7 +316,7 @@ def test_assemble_orchestration_mocked(
     )
     assert captured_fb["output_mode"] == "parts"
     assert captured_fb["part_frame"] == "world"
-    assert captured_fb["settings"] == {"deform": 1.0, "affine": True, "contact": False, "warp": "model", "gemini_model": None}
+    assert captured_fb["settings"] == {"deform": 1.0, "affine": True, "contact": False, "warp": "model", "vlm_model": None}
     assert captured_fb["parts"] == ["cape.glb", "helmet.glb"]
     assert Path(fb_path) == fb_out / "assembly.json"
     assert json.loads(fb_metrics_json)["output_mode"] == "parts"

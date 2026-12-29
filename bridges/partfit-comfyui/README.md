@@ -18,7 +18,7 @@ git clone https://github.com/weilueluo/partfit.git
 pip install -e "ComfyUI/custom_nodes/partfit[gpu]"
 ```
 
-Set `GEMINI_API_KEY` (strongly recommended) and `FAL_KEY` (recommended) in your environment (it also runs [without them](../../docs/quickstart.md#with-and-without-gemini), less reliably), then restart ComfyUI — nodes appear under **`PartFit`**.
+Set `FAL_KEY` for both hosted steps or choose [another VLM provider](../../docs/quickstart.md#vision-models-and-providers), then restart ComfyUI — nodes appear under **`PartFit`**. The `gemini_model` input keeps its old name for saved workflows and accepts any `provider:model` or `none` for local matching.
 
 ## Nodes
 

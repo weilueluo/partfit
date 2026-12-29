@@ -18,7 +18,7 @@ Interactive web demo for [PartFit](https://github.com/weilueluo/partfit): place 
 ## Hardware & Requirements
 
 - **ZeroGPU / CUDA GPU Space (T4 / L4 / A10G)** for running the assembly (`partfit assemble`).
-- Set `GEMINI_API_KEY` (strongly recommended) and `FAL_KEY` (recommended) under **Settings → Variables and secrets**: they find the parts in the views far more reliably. Without them everything runs on the Space's GPU.
+- Set `FAL_KEY` under **Settings → Variables and secrets** for hosted VLM and SAM 3.1, or choose [another VLM provider](../../docs/quickstart.md#vision-models-and-providers). Set `PARTFIT_VLM_MODEL=none` to keep images on the Space's GPU.
 - **CPU fallback:** On CPU hardware without a GPU, you can still load the synthetic example scene, stage inputs, and inspect `.glb` meshes.
 
 ## Deploy to Hugging Face Spaces
@@ -26,7 +26,7 @@ Interactive web demo for [PartFit](https://github.com/weilueluo/partfit): place 
 1. Create a new Space on Hugging Face with **SDK: Gradio** (`5.20.0`).
 2. Copy `README.md`, `requirements.txt`, and `app.py` from `demos/hf_space/` into your Space repository.
 3. Select **ZeroGPU** or a **CUDA GPU** hardware tier.
-4. Add `GEMINI_API_KEY` and `FAL_KEY` under **Settings → Variables and secrets**.
+4. Optionally add `FAL_KEY` under **Settings → Variables and secrets**.
 
 ## Run Locally
 

@@ -54,7 +54,7 @@ def test_a_part_is_put_where_the_pictures_show_it(monkeypatch, tmp_path) -> None
         ys, xs = np.nonzero(masks[view])
         found[view] = [int(c * 1000 / SIZE) for c in (ys.min(), xs.min(), ys.max() + 1, xs.max() + 1)]
     answer = {"parts": {"PART_1": {"description": "red hat", "boxes": found}}}
-    monkeypatch.setattr(grounding, "_ask_gemini", lambda *_: answer)
+    monkeypatch.setattr(grounding.vlm, "ask", lambda *_: answer)
     monkeypatch.setattr(grounding.S, "segment", lambda pictures, regions, device: ([masks[r.view] for r in regions], "nobody"))
     monkeypatch.setattr(solve_pose, "resemblance", lambda pictures, masks, scenes: torch.ones(len(scenes), device=scenes.device))  # its model is large
     assemble_scene(scene, tmp_path / "out", gemini_model="gemini-x", output_mode="parts", part_frame="world")
