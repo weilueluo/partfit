@@ -6,11 +6,10 @@ Assemble unplaced 3D part meshes (from Tripo3D, Hunyuan3D, Meshy, or artist expo
 
 - **Python 3.11+**
 - **NVIDIA CUDA GPU** recommended (8+ GB VRAM). `--device cpu` also runs the solver with the `[gpu]` dependencies, but can be much slower.
-- **`GEMINI_API_KEY`** (optional, strongly recommended): Gemini finds the parts in the views, in one call per scene, for about 3 cents. A key of Vercel's AI Gateway (`AI_GATEWAY_API_KEY`) or of OpenRouter (`OPENROUTER_API_KEY`) does as well; if several are set, Google's own is used, then OpenRouter's. Without any, `partfit` warns and finds them by what they look like, on your GPU: free, and no picture leaves your machine, but clearly worse ([comparison](#with-and-without-gemini))
-- **`FAL_KEY`** (optional, recommended) for hosted SAM 3.1 masks, about one cent per part and view. Without it SAM 2.1 runs on your GPU. It is used together with Gemini only
-- Hosted detection sends the concept views and rendered part images to the selected provider. `GOOGLE_API_KEY` alone **does not** enable uploads; it is a fallback when you explicitly name a Gemini model. `FAL_API_KEY` is an alias for `FAL_KEY`. Use `--gemini-model none` to keep image processing local even when keys are set.
+- **`FAL_KEY`** (optional): one key for both vision-language model (VLM) grounding and SAM 3.1 masks. [Other providers](#vision-models-and-providers) can handle the VLM step. Without a fal key, SAM 2.1 runs locally.
+- **Internet on the first run** to download the DINOv2 weights (about 350 MB) and, if using local segmentation, the SAM 2.1 weights (about 900 MB). Hugging Face Hub caches the weights.
+- Hosted detection sends the concept views and rendered part images to the selected provider. `GOOGLE_API_KEY` alone **does not** enable uploads; it is available when you explicitly name a Gemini model. `FAL_API_KEY` is an alias for `FAL_KEY`. Use `--vlm-model none` to keep image processing local even when keys are set.
 - If the selected service fails, the affected scene fails. A batch continues with the other scenes and returns a nonzero exit code.
-- **Internet on the first run**, to download the DINOv2 weights (about 350 MB) and, unless both keys are set, the SAM 2.1 weights (about 900 MB), cached by Hugging Face Hub afterwards
 
 > **Lightweight CPU install:** `pip install -e .` installs the pure-Python GLB/OBJ codecs and `partfit inspect` without pulling PyTorch or CUDA dependencies.
 
@@ -61,8 +60,7 @@ my_character/
 ## 4. Run via CLI
 
 ```bash
-# Both optional; the first is strongly recommended
-export GEMINI_API_KEY="your-key"
+# Optional: use fal for both grounding and segmentation
 export FAL_KEY="your-key"
 
 # Assemble one or more scenes (default: single merged GLB)
@@ -86,9 +84,9 @@ partfit assemble my_character --out partfit_out --contact
 # Optional: if the views show the base with other proportions than its model, change the views instead of the model ("none": neither)
 partfit assemble my_character --out partfit_out --warp image
 
-# Optional: another Gemini model (see below), or none at all
-partfit assemble my_character --out partfit_out --gemini-model gemini-4-neon
-partfit assemble my_character --out partfit_out --gemini-model none
+# Choose a provider and model, or keep all images local
+partfit assemble my_character --out partfit_out --vlm-model fal:google/gemini-3.8-flash
+partfit assemble my_character --out partfit_out --vlm-model none
 
 # Optional: take the settings from a file (see below)
 partfit assemble my_character --out partfit_out --config my_character.yaml
@@ -105,7 +103,7 @@ On the command line settings are grouped by what they do; in a YAML (or JSON) fi
 ```yaml
 warp: model              # what gives way where the views show other proportions: model, image, none
 contact: false
-gemini_model: null       # gemini-3.8-flash if there is a key for Gemini, else none; or a model's name; or none
+vlm_model: null          # automatic, provider:model, or none
 output_mode: assembled   # assembled, parts, both
 part_frame: local        # local, world
 parts:
@@ -115,9 +113,29 @@ parts:
 
 What the file leaves out keeps its default, and what is given on the command line comes before the file. Every run writes the settings it used, for every part, to `config.yaml` in its output folder: change that one and pass it back with `--config`.
 
+### Vision models and providers
+
+Use `--vlm-model provider:model` (Python/YAML: `vlm_model`) or set `PARTFIT_VLM_MODEL` as your default. The CLI overrides the settings file, which overrides the environment. `--gemini-model` and `gemini_model` remain aliases. The model ID after the first colon is passed through unchanged; no model registration is needed.
+
+| Provider | Example selection | Key |
+|---|---|---|
+| [fal OpenRouter Vision](https://fal.ai/models/openrouter/router/vision/api) | `fal:google/gemini-3.8-flash` | `FAL_KEY` or `FAL_API_KEY` |
+| OpenRouter | `openrouter:anthropic/claude-sonnet-4.6` | `OPENROUTER_API_KEY` |
+| Vercel AI Gateway | `vercel:openai/gpt-4o` | `AI_GATEWAY_API_KEY` |
+| Google | `google:gemini-3.8-flash` | `GEMINI_API_KEY` or `GOOGLE_API_KEY` |
+| OpenAI | `openai:gpt-4o` | `OPENAI_API_KEY` |
+| Anthropic | `anthropic:claude-sonnet-4-6` | `ANTHROPIC_API_KEY` |
+| OpenAI-compatible endpoint | `custom:your-model-id` | `PARTFIT_VLM_API_KEY` and `PARTFIT_VLM_BASE_URL` (API base ending in `/v1`, not `/chat/completions`) |
+
+Without a selection, PartFit uses the default model (`google/gemini-3.8-flash`) with the first available key in this order: `GEMINI_API_KEY`, OpenRouter, Vercel, fal. Bare names retain the default vendor; `vendor/model` selects a router. Direct OpenAI, Anthropic and custom endpoints require explicit selection. With no default key, PartFit matches locally. `none` always disables both hosted steps. Provider failures stop the scene rather than sending images to another provider.
+
+Pick a model that can compare multiple images, identify the same part across views, and return JSON with normalized bounding boxes. The direct and chat APIs need structured output support; fal receives the schema in its prompt. All responses are checked before caching.
+
+**Requests and privacy:** Each uncached scene sends all reference views and loose-part renders in one VLM request. With a fal key, each visible part/view box then sends its view, description and box to [SAM 3.1](https://fal.ai/models/fal-ai/sam-3-1/image/api) ($0.01 per request). Three parts visible in four views each mean one VLM call plus 12 SAM calls. Retries can add requests; a full cache hit needs neither.
+
 ### Gemini models
 
-Any Gemini model that takes pictures can be named with `--gemini-model`. These were tried (December 2026, one answer per scene):
+The following models were benchmarked in December 2026 (one answer per scene):
 
 | Rank | Model | Box match |
 |---|---|---|
@@ -135,7 +153,7 @@ Box match: how well its boxes overlap the true extent of the parts (IoU, mean ov
 |---|---:|
 | Gemini and SAM 3.1 | 0.75 |
 | Gemini and SAM 2.1 | 0.73 |
-| `--gemini-model none`, or no key | 0.57 |
+| `--vlm-model none`, or no key | 0.57 |
 
 How well the parts of the finished models cover the pixels the views give them: IoU, mean over eleven scenes ([benchmarks](benchmarks.md)).
 
@@ -154,7 +172,7 @@ A part with fewer than 20 assigned pixels in every solver view is omitted with a
 | `parts/<name>.glb` | One fitted GLB per part, with its size and its changed shape baked in |
 | `assembly.json` | glTF 2.0 (`+Y` up, `+Z` forward, right-handed, metres) placement manifest with exact proper `SE(3)` transforms (`position`, `rotation_quat_xyzw`, `scale`, `matrix_4x4`), bounds, and layer order |
 | `stage5_final.png` | The concept views, and under each the assembled result seen the same way |
-| `report.json` | Timings, paths, part settings, `not_found`, `gemini_model`, `masks_by`, `feature_model`. With `--contact`, `crossings_after` is measured after layer ordering; `stage5.crossings_after` is the intermediate count. |
+| `report.json` | Timings, paths, part settings, `not_found`, resolved `vlm_model` (also `gemini_model` for compatibility), `masks_by`, `feature_model`. With `--contact`, `crossings_after` is measured after layer ordering; `stage5.crossings_after` is the intermediate count. |
 | `config.yaml` | The settings of the run, to change and pass back with `--config` |
 
 #### Separated Part Frame (`--part-frame`)
@@ -195,7 +213,7 @@ report = assemble_scene(
     deform=1.0,           # how freely parts deform beyond that, 0-4: one value for all, or {"cape": 3, "sword": 0}
     contact=False,        # also resolve contacts
     warp="model",         # what gives way where the views show other proportions: "model" | "image" | "none"
-    gemini_model=None,    # the default model if there is a key for Gemini; a model's name; or "none"
+    vlm_model=None,       # automatic, "provider:model", or "none"
     device="cuda",
 )
 print("GLB:", report["glb"])

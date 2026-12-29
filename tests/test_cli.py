@@ -61,6 +61,8 @@ def test_cli_assemble_argument_parsing(tmp_path) -> None:
             "parts",
             "--part-frame",
             "world",
+            "--vlm-model",
+            "fal:vendor/model",
             "--flex",
             "2",
             "--deform",
@@ -72,6 +74,8 @@ def test_cli_assemble_argument_parsing(tmp_path) -> None:
     )
     assert args_parts.output_mode == "parts"
     assert args_parts.part_frame == "world"
+    assert args_parts.vlm_model == "fal:vendor/model"
+    assert parser.parse_args(["assemble", "scene", "--gemini-model", "none"]).vlm_model == "none"
     assert args_parts.deform == [("", 2.0), ("cape", 3.0), ("belt", 0.0)]  # --flex is the old name of --deform
     assert args_parts.affine == [("sword", False)]
 

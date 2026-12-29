@@ -33,6 +33,16 @@ def test_config_reads_yaml_and_json_and_what_a_run_wrote(tmp_path) -> None:
     assert load_config(tmp_path / "b.yaml") == want
 
 
+def test_legacy_model_name_and_vlm_model_are_aliases(tmp_path) -> None:
+    path = tmp_path / "settings.yaml"
+    for name in ("gemini_model", "vlm_model"):
+        path.write_text(f"{name}: fal:vendor/model")
+        assert load_config(path)["vlm_model"] == "fal:vendor/model"
+    path.write_text("gemini_model: none\nvlm_model: fal:vendor/model")
+    with pytest.raises(ValueError, match="both"):
+        load_config(path)
+
+
 @pytest.mark.parametrize("text", ["wrap: none", "warp: both", "contact: 2", "parts: {cape: {flex: 1}}", "parts: {cape: {deform: 9}}", "parts: [cape]", "parts: {cape: 2}", "- warp", "a: ["])
 def test_config_says_what_is_wrong(text, tmp_path) -> None:
     (tmp_path / "a.yaml").write_text(text, encoding="utf-8")

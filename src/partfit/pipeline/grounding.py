@@ -1,12 +1,9 @@
 """Stage 2: which part every pixel of the pictures shows. A VLM boxes the parts; SAM (segment.py) turns the boxes into masks. Or, without a VLM, match.py."""
 from __future__ import annotations
 
-import base64
 import hashlib
-import io
 import itertools
 import json
-import os
 import warnings
 from dataclasses import field, make_dataclass
 from pathlib import Path
@@ -18,10 +15,10 @@ from PIL import Image
 from partfit.core.types import Mesh
 from partfit.pipeline import common as C
 from partfit.pipeline import segment as S
+from partfit.pipeline import vlm
 from partfit.pipeline.calibrate import CalibratedConceptView, square
 from partfit.pipeline.features import MODEL as FEATURE_MODEL
 from partfit.pipeline.match import label_pictures, settle
-from partfit.pipeline.segment import post_json
 
 FORMAT = 8
 # boxes: per view [ymin, xmin, ymax, xmax], of 1000, where the VLM gave one; masks: per view, what SAM took from it
@@ -29,66 +26,9 @@ PartGrounding = make_dataclass("PartGrounding", ["name", "description", ("boxes"
 # by_looks: nobody said where the parts are, they were found by what they look like (match.py)
 SceneGrounding = make_dataclass("SceneGrounding", ["parts", "part_order", "label_maps", ("by_looks", bool, False), ("model", str, "none"), ("masks_by", str, "")])
 
-GEMINI = "gemini-3.8-flash"  # nearly the best of those tried, and the cheapest: docs/quickstart.md
-# whose keys Gemini can be asked with, the first one set is used: Google's own, or those of services that pass the question on
-GOOGLE, RESOLD = "https://generativelanguage.googleapis.com/v1beta/models", {"OPENROUTER_API_KEY": "https://openrouter.ai/api/v1", "AI_GATEWAY_API_KEY": "https://ai-gateway.vercel.sh/v1"}
-def _gemini_key(*, explicit: bool = False) -> str | None:
-    """The name of the environment variable that holds the key."""
-    keys = ("GEMINI_API_KEY", *RESOLD, "GOOGLE_API_KEY") if explicit else ("GEMINI_API_KEY", *RESOLD)
-    return next((name for name in keys if os.environ.get(name)), None)
-def _answer_schema(tags: list[str], vnames: list[str]) -> dict:
-    """The form of the answer that _ASK describes, as a JSON schema: left to themselves models drop a bracket now and then."""
-    def obj(of: dict) -> dict:
-        return {"type": "object", "properties": of, "required": list(of), "additionalProperties": False}
-    part = obj({"description": {"type": "string"}, "boxes": obj({vn: {"type": "array", "items": {"type": "integer"}} for vn in vnames})})
-    return obj({"parts": obj({tag: part for tag in tags})})
-def _ask_gemini(model: str, said: list[str | np.ndarray], schema: dict) -> dict:
-    """The JSON, of the form given, that the model answers to texts and pictures."""
-    if not (name := _gemini_key(explicit=True)):
-        raise RuntimeError(f"{model} was asked for, but none of GEMINI_API_KEY, {', '.join(RESOLD)} is set")
-    def png(picture: np.ndarray) -> str:
-        Image.fromarray(picture).save(buf := io.BytesIO(), format="PNG")
-        return base64.b64encode(buf.getvalue()).decode()
-    if name in RESOLD:
-        content = [{"type": "text", "text": s} if isinstance(s, str) else {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{png(s)}"}} for s in said]
-        answer = post_json(f"{RESOLD[name]}/chat/completions", {"Authorization": f"Bearer {os.environ[name]}"},
-                           {"model": f"google/{model}", "messages": [{"role": "user", "content": content}], "response_format": {"type": "json_schema", "json_schema": {"name": "parts", "strict": True, "schema": schema}}, "temperature": 0.0}, f"{model} ({name})")
-        return _decode_answer(answer, model, gateway=True)
-    answer = post_json(f"{GOOGLE}/{model}:generateContent", {"x-goog-api-key": os.environ[name]},
-                       {"contents": [{"parts": [{"text": s} if isinstance(s, str) else {"inline_data": {"mime_type": "image/png", "data": png(s)}} for s in said]}], "generationConfig": {"responseMimeType": "application/json", "responseJsonSchema": schema, "temperature": 0.0}}, f"{model} ({name})")
-    return _decode_answer(answer, model, gateway=False)
-
-
-def _decode_answer(answer: dict, model: str, *, gateway: bool) -> dict:
-    try:
-        if gateway:
-            return json.loads(answer["choices"][0]["message"]["content"])
-        return json.loads("".join(p.get("text", "") for p in answer["candidates"][0]["content"]["parts"]))
-    except (KeyError, IndexError, TypeError, AttributeError, ValueError) as exc:
-        raise RuntimeError(f"{model} returned no usable JSON. Check the provider's content filters and model settings.") from exc
-
-
-def _valid_parts(answer, count, views):
-    try:
-        parts = answer["parts"]
-        if set(parts) != {f"PART_{i}" for i in range(1, count + 1)}:
-            return False
-        for part in parts.values():
-            boxes = part["boxes"]
-            if not isinstance(part["description"], str) or set(boxes) != set(views):
-                return False
-            for box in boxes.values():
-                if not isinstance(box, list) or len(box) not in (0, 4) or not all(type(x) is int and 0 <= x <= 1000 for x in box):
-                    return False
-                if box and (box[2] <= box[0] or box[3] <= box[1]):
-                    return False
-        return True
-    except (KeyError, TypeError, AttributeError):
-        return False
-
 
 def _fingerprint(vnames, views, concepts, part_order, part_gpus, base_gpu, model):
-    digest = hashlib.sha256(json.dumps([FORMAT, model, vnames, part_order, _ASK]).encode())
+    digest = hashlib.sha256(json.dumps([FORMAT, vlm.cache_identity(model), vnames, part_order, _ASK]).encode())
 
     def add(array):
         a = np.ascontiguousarray(array)
@@ -133,14 +73,14 @@ def _part_picture(part: C.GpuMesh, ren: C.Renderer, size: int = 320) -> np.ndarr
         cams.append(C.OrthoCamera("part", right, np.cross(right, ray), ray, 0.5 * (lo + hi), size / float(np.linalg.norm(hi - lo)), size))
     shown = ren.render_views_vcol(part.verts_full, part.faces_full, part.vcol_full, part.norms_full, cams, resolution=size, shade=True, antialias=True, bg_color=0.94)[0]
     return np.concatenate((shown.cpu().numpy() * 255.0).clip(0, 255).astype(np.uint8), 1)
-def _call_gemini(views: dict[str, CalibratedConceptView], concepts: dict[str, np.ndarray], parts: list[C.GpuMesh], ren: C.Renderer, model: str) -> dict:
+def _call_vlm(views: dict[str, CalibratedConceptView], concepts: dict[str, np.ndarray], parts: list[C.GpuMesh], ren: C.Renderer, model: str) -> dict:
     """Where the pictures show each part, and what it looks like there: asked with pictures of the parts, not with their names."""
     vnames, said = [v for v in C.CARDINAL_VIEWS if v in views], []
     for vn in vnames:
         said += [f"The complete subject, {vn}:", square(concepts[vn])]
     for i, part in enumerate(parts, 1):
         said += [f"The loose part PART_{i} from four sides, not placed or turned as on the subject:", _part_picture(part, ren)]
-    return _ask_gemini(model, [*said, _ASK.replace("VIEWS", ", ".join(vnames))], _answer_schema([f"PART_{i}" for i in range(1, len(parts) + 1)], vnames))
+    return vlm.ask(model, [*said, _ASK.replace("VIEWS", ", ".join(vnames))], [f"PART_{i}" for i in range(1, len(parts) + 1)], vnames)
 def _one_place(boxes: dict[str, dict[str, list[int]]], cams: dict[str, C.OrthoCamera]) -> None:
     """Two pictures from opposite sides show the same outline mirrored, so a part's box in one overlaps its box in the other. Of two parts that
     look alike the VLM now and then says the one for the other: where neither part's boxes overlap, and exchanged both do, they are exchanged."""
@@ -159,13 +99,13 @@ def _one_place(boxes: dict[str, dict[str, list[int]]], cams: dict[str, C.OrthoCa
             if not meet(p, p) and not meet(q, q) and meet(p, q) and meet(q, p):
                 boxes[p][b], boxes[q][b] = boxes[q][b], boxes[p][b]
 def ground_parts_in_concepts(views: dict[str, CalibratedConceptView], concepts: dict[str, np.ndarray], part_meshes: dict[str, Mesh], part_gpus: dict[str, C.GpuMesh], base_gpu: C.GpuMesh, ren: C.Renderer,
-                             cache_dir: Path | None = None, gemini_model: str | None = None, device: str = "cuda") -> SceneGrounding:
-    """Which pixels show which part: what the cache directory has of it, and the rest found out. ``gemini_model`` says where the parts are;
-    "none": nobody does, they are found by what they look like (match.py); None: GEMINI if there is a key for it, else "none"."""
+                             cache_dir: Path | None = None, vlm_model: str | None = None, device: str = "cuda") -> SceneGrounding:
+    """Reuse cached boxes and masks for this VLM, or match locally with ``none``."""
+    model = vlm.resolve(vlm_model)
     part_order, vnames = sorted(part_meshes.keys()), [v for v in C.CARDINAL_VIEWS if v in views]
     sz = views[vnames[0]].rgb.shape[0]
-    gp, mp, rp = ((cache_dir / f) if cache_dir else None for f in ("stage2_grounding.json", "stage2_masks.npz", "stage2_gemini_raw.json"))
-    asked = gemini_model or (GEMINI if _gemini_key() else "none")
+    gp, mp, rp = ((cache_dir / f) if cache_dir else None for f in ("stage2_grounding.json", "stage2_masks.npz", "stage2_vlm_raw.json"))
+    asked = model or "none"
     key = _fingerprint(vnames, views, concepts, part_order, part_gpus, base_gpu, asked) if cache_dir else ""
     segmenter = "fal-sam-3.1" if asked != "none" and S.provider() else S.LOCAL_MODEL
     mask_key = f"{key}:{segmenter}:{FEATURE_MODEL}:{sz}"
@@ -181,17 +121,18 @@ def ground_parts_in_concepts(views: dict[str, CalibratedConceptView], concepts: 
             pass  # Interrupted writes are cache misses, not assembly failures.
     sees, parts = {vn: square(concepts[vn]) for vn in vnames}, {p: PartGrounding(p, p) for p in part_order}
     if asked == "none":
-        if gemini_model is None:
-            warnings.warn("no key for Gemini (GEMINI_API_KEY) is set: the parts are found without Gemini, which is clearly worse (docs/quickstart.md)", stacklevel=2)
+        if model is None:
+            warnings.warn("No default VLM key: matching parts locally (docs/quickstart.md)", stacklevel=2)
         masks_by = "SAM 2.1 and DINOv2, without a VLM"
         lmaps = label_pictures({vn: views[vn] for vn in vnames}, sees, base_gpu, [part_gpus[p] for p in part_order], ren, device)
         for i, pid in enumerate(part_order, 1):
             parts[pid].masks = {vn: lmaps[vn] == i for vn in vnames}
     else:
         raw = _cached_json(rp)
-        if raw.get("key") != key or not _valid_parts(raw, len(part_order), vnames):
-            answer = _call_gemini(views, concepts, [part_gpus[p] for p in part_order], ren, asked)
-            if not _valid_parts(answer, len(part_order), vnames):
+        tags = [f"PART_{i}" for i in range(1, len(part_order) + 1)]
+        if raw.get("key") != key or not vlm.valid_parts(raw, tags, vnames):
+            answer = _call_vlm(views, concepts, [part_gpus[p] for p in part_order], ren, asked)
+            if not vlm.valid_parts(answer, tags, vnames):
                 raise RuntimeError(f"{asked} returned invalid part descriptions or boxes for the requested views")
             raw = {"format": FORMAT, "key": key, "model": asked, "parts": answer["parts"]}
             if rp:
@@ -217,5 +158,5 @@ def ground_parts_in_concepts(views: dict[str, CalibratedConceptView], concepts: 
     if gp and mp:
         gp.parent.mkdir(parents=True, exist_ok=True)
         np.savez_compressed(mp, key=mask_key, **{f"label__{vn}": lmaps[vn] for vn in vnames}, **{f"union__{p}__{vn}": g.masks[vn] for p, g in parts.items() for vn in vnames})
-        gp.write_text(json.dumps({"format": FORMAT, "key": mask_key, "gemini_model": asked, "masks_by": masks_by, "part_order": part_order, "parts": {p: {"description": g.description, "boxes": g.boxes} for p, g in parts.items()}}, indent=2), encoding="utf-8")
+        gp.write_text(json.dumps({"format": FORMAT, "key": mask_key, "vlm_model": asked, "masks_by": masks_by, "part_order": part_order, "parts": {p: {"description": g.description, "boxes": g.boxes} for p, g in parts.items()}}, indent=2), encoding="utf-8")
     return SceneGrounding(parts, part_order, lmaps, asked == "none", asked, masks_by)

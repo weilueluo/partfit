@@ -1,4 +1,4 @@
-"""Where Stage 2 gets its answer from: Gemini, what it said before, or nobody."""
+"""Where Stage 2 gets its answer from: a VLM, cached results, or local matching."""
 
 from __future__ import annotations
 
@@ -22,11 +22,12 @@ def ask(monkeypatch, tmp_path):
     asked = []
     mask = np.zeros((40, 40), bool)
     mask[10:30, 10:30] = True
-    for k in ("GEMINI_API_KEY", "GOOGLE_API_KEY", *G.RESOLD):
-        monkeypatch.delenv(k, raising=False)
-    monkeypatch.setattr(G.S, "provider", lambda: None)
+    monkeypatch.delenv("PARTFIT_VLM_MODEL", raising=False)
+    for keys in G.vlm.KEYS.values():
+        for k in keys:
+            monkeypatch.delenv(k, raising=False)
 
-    def gemini(views, concepts, parts, ren, model):
+    def hosted(views, concepts, parts, ren, model):
         asked.append(model)
         return {"parts": {"PART_1": {"description": "red hat", "boxes": {"front": [250, 250, 750, 750]}}}}
 
@@ -34,7 +35,7 @@ def ask(monkeypatch, tmp_path):
         asked.append("none")
         return {"front": mask.astype(np.int32)}
 
-    monkeypatch.setattr(G, "_call_gemini", gemini)
+    monkeypatch.setattr(G, "_call_vlm", hosted)
     monkeypatch.setattr(G, "label_pictures", nobody)
     monkeypatch.setattr(G.S, "segment", lambda pictures, regions, device: ([mask] * len(regions), "SAM"))
     views = {"front": SimpleNamespace(rgb=np.zeros((40, 40, 3), np.uint8), fg=np.ones((40, 40), bool), cam=None)}
@@ -48,12 +49,12 @@ def ask(monkeypatch, tmp_path):
     return run
 
 
-def test_gemini_is_asked_where_there_is_a_key_and_otherwise_nobody(ask, monkeypatch) -> None:
+def test_auto_selects_a_vlm_only_when_configured(ask, monkeypatch) -> None:
     monkeypatch.setenv("GOOGLE_API_KEY", "not-a-partfit-opt-in")
-    with pytest.warns(UserWarning, match="GEMINI_API_KEY"):
+    with pytest.warns(UserWarning, match="VLM"):
         assert ask() == ["none"]
     monkeypatch.setenv("GEMINI_API_KEY", "x")
-    assert ask() == [G.GEMINI]
+    assert ask() == [G.vlm.DEFAULT_MODEL.replace("/", ":", 1)]
     assert ask() == []  # saved
 
 
@@ -62,7 +63,27 @@ def test_what_was_saved_for_another_model_is_not_used(ask, tmp_path) -> None:
     assert ask("gemini-a") == []
     assert ask("gemini-b") == ["gemini-b"]
     assert ask("none") == ["none"]
-    assert json.loads((tmp_path / "stage2_grounding.json").read_text())["gemini_model"] == "none"
+    assert json.loads((tmp_path / "stage2_grounding.json").read_text())["vlm_model"] == "none"
+
+
+def test_fal_alone_upgrades_local_cache_and_explicit_model_wins(ask, monkeypatch) -> None:
+    assert ask("none") == ["none"]
+    monkeypatch.setenv("FAL_KEY", "x")
+    assert ask() == [f"fal:{G.vlm.DEFAULT_MODEL}"]
+    assert ask() == []
+    monkeypatch.setenv("GEMINI_API_KEY", "y")
+    assert ask() == [G.vlm.DEFAULT_MODEL.replace("/", ":", 1)]
+    monkeypatch.setenv("PARTFIT_VLM_MODEL", "fal:vendor/model")
+    assert ask() == ["fal:vendor/model"]
+    assert ask("none") == ["none"]
+
+
+def test_custom_endpoint_is_part_of_cache_identity(ask, monkeypatch):
+    monkeypatch.setenv("PARTFIT_VLM_BASE_URL", "https://one.example/v1")
+    assert ask("custom:vision") == ["custom:vision"]
+    assert ask("custom:vision") == []
+    monkeypatch.setenv("PARTFIT_VLM_BASE_URL", "https://two.example/v1")
+    assert ask("custom:vision") == ["custom:vision"]
 
 
 def test_cache_tracks_inputs_and_recovers_from_interrupted_writes(ask, tmp_path, monkeypatch):
@@ -80,12 +101,10 @@ def test_cache_tracks_inputs_and_recovers_from_interrupted_writes(ask, tmp_path,
 
 
 def test_bad_responses_are_not_cached(ask, tmp_path, monkeypatch):
-    monkeypatch.setattr(G, "_call_gemini", lambda *_: {"parts": {}})
+    monkeypatch.setattr(G, "_call_vlm", lambda *_: {"parts": {}})
     with pytest.raises(RuntimeError, match="boxes"):
         ask("a")
-    assert not (tmp_path / "stage2_gemini_raw.json").exists()
-    with pytest.raises(RuntimeError, match="no usable JSON"):
-        G._decode_answer({"promptFeedback": {"blockReason": "OTHER"}}, "a", gateway=False)
+    assert not (tmp_path / "stage2_vlm_raw.json").exists()
 
 
 def test_changed_mesh_with_same_filename_invalidates_boxes(ask):
@@ -95,23 +114,6 @@ def test_changed_mesh_with_same_filename_invalidates_boxes(ask):
     assert ask("a", mesh=mesh) == []
     mesh.verts_full[0, 1] = 0.1
     assert ask("a", mesh=mesh) == ["a"]
-
-
-@pytest.mark.parametrize(("key", "reply"), [
-    ("GEMINI_API_KEY", lambda text: {"candidates": [{"content": {"parts": [{"text": text}]}}]}),
-    ("AI_GATEWAY_API_KEY", lambda text: {"choices": [{"message": {"content": text}}]}),
-    ("OPENROUTER_API_KEY", lambda text: {"choices": [{"message": {"content": text}}]}),
-])
-def test_gemini_can_be_asked_with_any_of_the_keys(monkeypatch, key, reply) -> None:
-    for k in ("GEMINI_API_KEY", "GOOGLE_API_KEY", *G.RESOLD):
-        monkeypatch.delenv(k, raising=False)
-    monkeypatch.setenv(key, "secret")
-    sent = []
-    monkeypatch.setattr(G, "post_json", lambda url, headers, body, who: sent.append((url, headers, body, who)) or reply('{"parts": {}}'))
-    assert G._ask_gemini("gemini-x", ["where?", np.zeros((4, 4, 3), np.uint8)], G._answer_schema(["PART_1"], ["front"])) == {"parts": {}}
-    url, headers, body, who = sent[0]
-    assert "secret" in str(headers) and "secret" not in url + str(body) + who
-    assert "gemini-x" in url + str(body)
 
 
 def test_two_parts_named_the_wrong_way_in_the_back_are_exchanged() -> None:

@@ -61,7 +61,8 @@ def _detected(grounding):
 
 def assemble_scene(scene_dir: str | Path, out_dir: str | Path, *, ren: C.Renderer | None = None, device: str = "cuda",
                    output_mode: str = "assembled", part_frame: str = "local", affine: bool | Mapping[str, bool] = True, deform: float | Mapping[str, float] = 1.0,
-                   img_size: int = 512, gemini_model: str | None = None, cache_dir: str | Path | None = None, contact: bool = False, warp: str = "model") -> dict:
+                   img_size: int = 512, vlm_model: str | None = None, cache_dir: str | Path | None = None, contact: bool = False, warp: str = "model",
+                   gemini_model: str | None = None) -> dict:
     """Put the parts of a scene onto its base as its pictures show them, and export the result.
 
     The cameras are aimed at the base by the pictures' label maps (Stage 2b). The posed parts are reshaped
@@ -71,9 +72,13 @@ def assemble_scene(scene_dir: str | Path, out_dir: str | Path, *, ren: C.Rendere
     may change, ``deform`` how freely it deforms beyond that (0: never, 1: the default, up to 4). Each is one
     value for all parts, or a mapping from part names (file stems in ``parts_raw``). With both at 0 a part
     is only moved, turned and sized as a whole. Where the pictures show the base with other proportions than
-    it has, ``warp`` says what gives way: the base ``model`` (the default), the ``image``, or ``none``. ``gemini_model`` is
-    asked where the pictures show the parts: None is the default model if there is a key for it, "none" does without.
+    it has, ``warp`` says what gives way: the base ``model`` (the default), the ``image``, or ``none``. ``vlm_model``
+    selects provider:model for locating parts, None for automatic selection, or "none" for local matching.
     """
+    if gemini_model is not None:
+        if vlm_model is not None:
+            raise ValueError("Specify only vlm_model, not both vlm_model and gemini_model")
+        vlm_model = gemini_model
     if warp not in WARPS:
         raise ValueError(f"warp must be one of {WARPS}, got {warp!r}")
     if output_mode not in E.VALID_OUTPUT_MODES or part_frame not in E.VALID_PART_FRAMES:
@@ -91,7 +96,7 @@ def assemble_scene(scene_dir: str | Path, out_dir: str | Path, *, ren: C.Rendere
     t0 = time.perf_counter()
     views = calibrate_base_to_concepts(base_gpu, concepts, up_v, fwd_v, ren, img_size=img_size, device=device)
     t_s1, t0 = time.perf_counter() - t0, time.perf_counter()
-    grounding = ground_parts_in_concepts(views, concepts, parts_raw, part_gpus, base_gpu, ren, cache_dir=Path(cache_dir) if cache_dir is not None else (odir / "cache"), gemini_model=gemini_model, device=device)
+    grounding = ground_parts_in_concepts(views, concepts, parts_raw, part_gpus, base_gpu, ren, cache_dir=Path(cache_dir) if cache_dir is not None else (odir / "cache"), vlm_model=vlm_model, device=device)
     t_s2, t0 = time.perf_counter() - t0, time.perf_counter()
     views, aimed = aim_views(base_gpu, views, grounding, ren, device=device)
     axes, changed = np.stack([C.unit(np.cross(up_v, fwd_v)), C.unit(up_v), C.unit(fwd_v)], 1), None
@@ -144,9 +149,9 @@ def assemble_scene(scene_dir: str | Path, out_dir: str | Path, *, ren: C.Rendere
               "assembly_manifest": str(sep["manifest_path"]) if sep else None, "parts_dir": str(sep["parts_dir"]) if sep else None, "part_files": {k: str(v) for k, v in sep["part_files"].items()} if sep else None,
               "affine": affine, "deform": deform, "warp": warp, "base_stretch": changed, "stage1_s": round(t_s1, 3), "stage2_s": round(t_s2, 3),
               "stage2b_s": round(t_s2b, 3), "stage3_4_s": round(t_s34, 3), "stage4b_s": round(t_s4b, 3), "stage5_s": round(t_s5, 3), "total_s": round(time.perf_counter() - t_total, 3),
-              "gemini_model": grounding.model, "masks_by": grounding.masks_by, "feature_model": FEATURE_MODEL, "not_found": missing,
+              "vlm_model": grounding.model, "gemini_model": grounding.model, "masks_by": grounding.masks_by, "feature_model": FEATURE_MODEL, "not_found": missing,
               "stage2b": aimed, "stage4b": reshaped, "stage5": stage5, "stage5b": stacked, "crossings_before": stage5.get("crossings_before", -1), "crossings_after": stacked.get("crossings_after", -1),
               "parts": {k: {"scale": p.scale.tolist(), "translation": p.translation.tolist()} for k, p in poses.items()}}
-    save_config(odir / "config.yaml", {"warp": warp, "contact": contact, "gemini_model": gemini_model, "output_mode": output_mode, "part_frame": part_frame}, {p: {"affine": affine[p], "deform": deform[p]} for p in affine})
+    save_config(odir / "config.yaml", {"warp": warp, "contact": contact, "vlm_model": vlm_model, "output_mode": output_mode, "part_frame": part_frame}, {p: {"affine": affine[p], "deform": deform[p]} for p in affine})
     (odir / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
     return report

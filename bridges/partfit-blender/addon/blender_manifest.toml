@@ -1,7 +1,7 @@
 schema_version = "1.0.0"
 
 id = "partfit_blender"
-version = "0.3.0"
+version = "0.4.0"
 name = "PartFit"
 tagline = "Concept-guided multi-part 3D assembly and contact fitting"
 maintainer = "PartFit Contributors"

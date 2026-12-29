@@ -6,7 +6,7 @@ from __future__ import annotations
 bl_info = {
     "name": "PartFit",
     "author": "PartFit Contributors",
-    "version": (0, 3, 0),
+    "version": (0, 4, 0),
     "blender": (3, 6, 0),
     "location": "View3D > Sidebar > PartFit",
     "description": "Concept-guided multi-part 3D assembly and contact fitting via PartFit",

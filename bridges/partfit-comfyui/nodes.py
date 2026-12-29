@@ -357,7 +357,7 @@ class PartFitAssemble:
                         "default": "",
                         "multiline": False,
                         "tooltip": (
-                            "Empty: the default model if there is a key for Gemini, else none. "
+                            "VLM provider:model, e.g. fal:vendor/model. Empty: automatic. "
                             "'none' finds the parts on this machine"
                         ),
                     },
@@ -433,7 +433,7 @@ class PartFitAssemble:
                     affine=bool(affine),
                     contact=bool(contact),
                     warp=warp,
-                    gemini_model=gemini_model.strip() or None,
+                    vlm_model=gemini_model.strip() or None,
                 )
         finally:
             shutil.rmtree(staging_root, ignore_errors=True)

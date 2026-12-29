@@ -1,12 +1,12 @@
 [project]
 name = "partfit-comfyui"
 description = "ComfyUI custom nodes for PartFit: concept-guided 3D multi-part assembly and contact fitting."
-version = "0.3.0"
+version = "0.4.0"
 license = { file = "LICENSE" }
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
-    "partfit[gpu]>=0.3.0",
+    "partfit[gpu] @ git+https://github.com/weilueluo/partfit.git@v0.4.0",
     "numpy>=1.26",
     "Pillow>=10",
     "trimesh>=4",

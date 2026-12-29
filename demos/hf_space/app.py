@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import importlib.util
 import json
-import os
 import shutil
 import tempfile
 from pathlib import Path
@@ -15,6 +14,7 @@ import trimesh
 from PIL import Image, ImageDraw
 
 from partfit.codecs.gltf import GltfCodec
+from partfit.pipeline import vlm
 
 try:
     import gradio as gr
@@ -63,7 +63,7 @@ def _runtime_status() -> tuple[bool, str]:
         )
     if importlib.util.find_spec("warp") is None:
         return False, "Warp is not installed. Install with `pip install -e '.[gpu]'`."
-    found = "" if os.environ.get("GEMINI_API_KEY") else "; `GEMINI_API_KEY` is not set, so the parts are found less reliably"
+    found = "" if vlm.resolve() not in (None, "none") else "; no VLM configured, so parts are matched locally"
     return True, f"CUDA GPU ready ({torch.cuda.get_device_name(0)}){found}"
 
 
