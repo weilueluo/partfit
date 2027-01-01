@@ -15,7 +15,6 @@ dependencies = ["numpy>=1.26", "scipy>=1.13", "Pillow>=10", "trimesh>=4", "PyYAM
 [project.urls]
 Homepage = "https://github.com/weilueluo/partfit"
 Repository = "https://github.com/weilueluo/partfit"
-Documentation = "https://github.com/weilueluo/partfit/tree/main/docs"
 Issues = "https://github.com/weilueluo/partfit/issues"
 
 [project.optional-dependencies]
